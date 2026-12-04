@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.80
+// @version      1.3.81
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.80: bounded parallel loading; per-load blocking detail deduplication; indexed native updates; coalesced redraws.
+  /* 1.3.81: require a staff name when creating a facility booking.
+     1.3.80: bounded parallel loading; per-load blocking detail deduplication; indexed native updates; coalesced redraws.
      1.3.75: colour mixed-status bookings individually; block repeated create SAVE clicks while saving.
      1.3.74: show only the create-time Change To while creating; retain the native status controls for existing bookings.
      1.3.73: transparent loading background; create-time Change To next to the native status control; default Pending label.
@@ -457,6 +458,8 @@ style.textContent += `
 .edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .Status .wyAfterStatus[hidden] {display:none!important}
 .edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .Status .wyAfterStatus select {width:auto!important;min-width:130px;min-height:36px;padding:6px 10px;border:1px solid var(--wy-form-border,#CBD3D0);border-radius:3px;background:#fff;color:var(--wy-form-text,#1E2B2A);font:13px var(--wy-font)}
 .edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .Status .wyAfterStatus.wyAfterStatusOn select {border-color:var(--wy-lawn,#3E7D4F)!important;box-shadow:inset 3px 0 0 var(--wy-lawn,#3E7D4F);font-weight:600}
+.edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .wyStaffName {grid-column:1 / -1;display:grid;grid-template-columns:max-content minmax(0,280px);align-items:center;gap:8px;color:var(--wy-form-muted,#5C6B68);font:600 12px var(--wy-font)}
+.edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .wyStaffName input[aria-invalid=true] {border-color:var(--wy-red,#B4412F)!important}
 
 /* Quiet native steps and the save toast. */
 html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!important;pointer-events:none!important}
@@ -531,7 +534,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 }
 `;
 
-/* Resident rules and Cancel use the native controls and close handler. */
+/* Booking form enhancements use the native controls and save/close handlers. */
 (function wyBookingFormEnhancements() {
   'use strict';
   const editorSelector='.edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"]';
@@ -671,12 +674,46 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       field.hidden=!!existing;
       if(existing)resetAfterStatus();
     }
-    function rememberAfterStatus(event) {
-      if(!event.target.closest?.('.btn-booking'))return;
+    let staffField;
+    function ensureStaffName() {
+      const items = editor.querySelector('.record-items');
+      if (!items) return null;
+      if (!staffField) {
+        staffField = el('label', null, 'wyStaffName');
+        const input = el('input');
+        // Leave the input unnamed so it stays out of the native save payload.
+        input.type = 'text';
+        input.autocomplete = 'off';
+        input.setAttribute('aria-required', 'true');
+        input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
+        staffField.append(el('span', 'Staff Name：'), input);
+      }
+      if (staffField.parentElement !== items) items.append(staffField);
+      return staffField.querySelector('input');
+    }
+    function resetStaffName() {
+      const input = staffField?.querySelector('input');
+      if (!input) return;
+      input.value = '';
+      input.removeAttribute('aria-invalid');
+    }
+    function handleSaveClick(event) {
+      const save = event.target.closest?.('.btn-booking,.btn-save');
+      if (save?.closest('.footer.buttons')?.parentElement !== dialog ||
+          editor.querySelector('[name="strFacilityBookingID"]')?.value) return;
       // Capture runs before native SAVE handlers. A second click must not reach
       // them or overwrite the first submission's remembered settlement plan.
       if(bookingSave) {
         event.preventDefault();event.stopImmediatePropagation();return;
+      }
+      const staffName = ensureStaffName();
+      if (!staffName || !/[a-zA-Z\p{Unified_Ideograph}\u3007]/u.test(staffName.value)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        staffName?.setAttribute('aria-invalid', 'true');
+        staffName?.focus();
+        toast('請在 Staff Name 輸入至少一個英文字母或中文字。', true);
+        return;
       }
       const status=dialog.querySelector('.wyAfterStatus select')?.value;
       delete editor.dataset.wyAfter;
@@ -691,7 +728,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         facility:selectedText(select('strFacilityID')),venue:selectedText(select('strVenueID'))
       });
     }
-    dialog.addEventListener('click',rememberAfterStatus,true);
+    dialog.addEventListener('click',handleSaveClick,true);
     function addCancel() {
       const footer=Array.from(dialog.children).find(e=>e.classList.contains('footer')&&e.classList.contains('buttons'));
       if(!footer || footer.querySelector('.wyBookingCancel'))return;
@@ -712,6 +749,14 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       const date=bookingDateText(holder.querySelector('.facility-date-pick'),jq);
       if(text.textContent!==date)text.textContent=date;
     }
+    function syncDialogVisibility() {
+      const visible=!!(dialog.offsetWidth||dialog.offsetHeight);
+      if(wasVisible && !visible) {
+        resetAfterStatus();
+        resetStaffName();
+      }
+      wasVisible=visible;
+    }
     function update() {
       if(stopped || !editor.isConnected)return;
       addCancel();
@@ -723,9 +768,13 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       editor.classList.toggle('wyBlockResident',kind==='block');
       updateDate(!!existing);
       ensureAfterStatus(!!existing);
-      const visible=!!(dialog.offsetWidth||dialog.offsetHeight);
-      if(wasVisible && !visible)resetAfterStatus();
-      wasVisible=visible;
+      if (existing) {
+        resetStaffName();
+        staffField?.remove();
+      } else {
+        ensureStaffName();
+      }
+      syncDialogVisibility();
       const ground=groundFlatFloor(kind,block,floor,flat);
       const floorChanged=filterOptions(floor,kind==='tower'?(o=>towerFloor(o) && o!==ground.hide):null,originals) || ground.changed;
       const flatChanged=filterOptions(flat,kind==='tower'?towerFlat:kind==='block'?o=>!towerFlat(o):null,originals);
@@ -748,9 +797,14 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     else editor.addEventListener('change',schedule);
     const observer=new MutationObserver(schedule);
     observer.observe(editor,{childList:true,subtree:true});
-    const visibilityObserver=new MutationObserver(schedule);
-    visibilityObserver.observe(dialog.parentElement||dialog,{attributes:true,attributeFilter:['class','style','hidden']});
-    const controller={detached:()=>!editor.isConnected,stop(){stopped=true;clearTimeout(timer);observer.disconnect();dialog.removeEventListener('click',rememberAfterStatus,true);visibilityObserver.disconnect();installed.delete(editor);for(const control of [select('strFloor'),select('strFlat')])for(const option of control?.options||[]){const original=originals.get(option);if(original){option.hidden=original.hidden;option.disabled=original.disabled;}if(relabelled.has(option)){option.textContent=relabelled.get(option);relabelled.delete(option);}}if(jq)jq(editor).off('.wyBookingFormV2');else editor.removeEventListener('change',schedule);}};
+    const visibilityObserver=new MutationObserver(() => {
+      syncDialogVisibility();
+      schedule();
+    });
+    const visibilityOptions = {attributes:true,attributeFilter:['class','style','hidden']};
+    visibilityObserver.observe(dialog, visibilityOptions);
+    if (dialog.parentElement) visibilityObserver.observe(dialog.parentElement, visibilityOptions);
+    const controller={detached:()=>!editor.isConnected,stop(){stopped=true;clearTimeout(timer);observer.disconnect();dialog.removeEventListener('click',handleSaveClick,true);visibilityObserver.disconnect();staffField?.remove();installed.delete(editor);for(const control of [select('strFloor'),select('strFlat')])for(const option of control?.options||[]){const original=originals.get(option);if(original){option.hidden=original.hidden;option.disabled=original.disabled;}if(relabelled.has(option)){option.textContent=relabelled.get(option);relabelled.delete(option);}}if(jq)jq(editor).off('.wyBookingFormV2');else editor.removeEventListener('change',schedule);}};
     installed.set(editor,controller);controllers.add(controller);update();
   }
   function scan() {
