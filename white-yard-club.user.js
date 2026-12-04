@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.81
+// @version      1.3.82
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.81: require a staff name for new bookings and display it in the timetable tooltip.
+  /* 1.3.82: place Staff Name directly above Remarks in the booking form.
+     1.3.81: require a staff name for new bookings and display it in the timetable tooltip.
      1.3.80: bounded parallel loading; per-load blocking detail deduplication; indexed native updates; coalesced redraws.
      1.3.75: colour mixed-status bookings individually; block repeated create SAVE clicks while saving.
      1.3.74: show only the create-time Change To while creating; retain the native status controls for existing bookings.
@@ -699,7 +700,10 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
         staffField.append(el('span', 'Staff Name：'), input);
       }
-      if (staffField.parentElement !== items) items.append(staffField);
+      const remarksRow = items.querySelector(':scope > .field.remarks');
+      if (staffField.parentElement !== items || (remarksRow && staffField.nextElementSibling !== remarksRow)) {
+        items.insertBefore(staffField, remarksRow);
+      }
       return staffField.querySelector('input');
     }
     function resetStaffName() {
