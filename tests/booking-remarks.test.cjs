@@ -51,6 +51,20 @@ test('rehydrates the latest staff, receipt, and reschedule details as text', () 
   assert.deepEqual([legacy.staffName, legacy.receiptNo, legacy.rescheduleCode], ['Alice', '', '']);
 });
 
+test('retains the cancellation reason with its entry and accepts older entries without a reason', () => {
+  const original = appendBookingEntry('Keep this note', fields('Alice', '00032'), date(4));
+  const cancelled = appendBookingEntry(original, {...fields('陳小明'), reason:'住戶要求取消'}, date(5));
+  const {entries, note} = readBookingRemarks(cancelled);
+  assert.equal(note, 'Keep this note');
+  assert.equal(entries[0].reason, '');
+  assert.equal(entries[0].receiptNo, '00032');
+  assert.equal(entries[1].reason, '住戶要求取消');
+  assert.equal(entries[1].text.endsWith('\nReason: 住戶要求取消'), true);
+
+  const noReason = appendBookingEntry('', {...fields('Alice'), reason:''}, date(4));
+  assert.equal(noReason.endsWith('\nReason:'), true);
+});
+
 test('counts an older Staff Name heading as one entry until two timestamped saves exist', () => {
   const original = 'Staff Name：陳\n原有備註';
   const first = appendBookingEntry(original, fields('Alice'), date(1));

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.86
+// @version      1.3.87
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.86: show Remarks and locked staff details for Overdue / Cancelled bookings.
+  /* 1.3.87: show payment details for Settled and a Reason for Cancelled in the booking editor.
+     1.3.86: show Remarks and locked staff details for Overdue / Cancelled bookings.
      1.3.85: keep the latest two timestamped staff entries in booking Remarks and the tooltip.
      1.3.84: keep Staff Name editable when the CMS locks its native booking fields.
      1.3.83: require Staff Name when saving changes to an existing booking.
@@ -545,7 +546,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 `;
 
   const staffNamePrefix = 'Staff Name：';
-  const bookingEntryPattern = /(?:^|\r?\n(?:\r?\n)?)(Time: \d{2}:\d{2}:\d{2} \d{1,2}\/\d{1,2}\/\d{4}\r?\nStaff Name:[ \t]*([^\r\n]*)\r?\nReceipt No:[ \t]*([^\r\n]*)\r?\nReschedule Code:[ \t]*([^\r\n]*))/g;
+  const bookingEntryPattern = /(?:^|\r?\n(?:\r?\n)?)(Time: \d{2}:\d{2}:\d{2} \d{1,2}\/\d{1,2}\/\d{4}\r?\nStaff Name:[ \t]*([^\r\n]*)\r?\nReceipt No:[ \t]*([^\r\n]*)\r?\nReschedule Code:[ \t]*([^\r\n]*)(?:\r?\nReason:[ \t]*([^\r\n]*))?)/g;
   const bookingEntryClock = new Intl.DateTimeFormat('en-GB', {
     timeZone:'Asia/Hong_Kong', hourCycle:'h23', hour:'2-digit', minute:'2-digit', second:'2-digit',
     day:'numeric', month:'numeric', year:'numeric'
@@ -558,28 +559,32 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     if (legacy?.[1].trim()) {
       entries.push({
         text:staffNamePrefix + legacy[1], staffName:legacy[1].trim(),
-        receiptNo:'', rescheduleCode:'', legacy:true
+        receiptNo:'', rescheduleCode:'', reason:'', legacy:true
       });
       remarks = remarks.slice(legacy[0].length);
     }
-    const note = remarks.replace(bookingEntryPattern, (_, text, staffName, receiptNo, rescheduleCode) => {
-      entries.push({text, staffName:staffName.trim(), receiptNo:receiptNo.trim(), rescheduleCode:rescheduleCode.trim()});
+    const note = remarks.replace(bookingEntryPattern, (_, text, staffName, receiptNo, rescheduleCode, reason) => {
+      entries.push({
+        text, staffName:staffName.trim(), receiptNo:receiptNo.trim(),
+        rescheduleCode:rescheduleCode.trim(), reason:reason?.trim() ?? ''
+      });
       return '';
     });
     return {note, entries:entries.slice(-2)};
   }
 
-  function appendBookingEntry(remarks, {staffName, receiptNo, rescheduleCode}, date = new Date()) {
+  function appendBookingEntry(remarks, {staffName, receiptNo, rescheduleCode, reason}, date = new Date()) {
     const {note, entries} = readBookingRemarks(remarks);
     const previous = entries.at(-1);
     const time = Object.fromEntries(bookingEntryClock.formatToParts(date).map(part => [part.type, part.value]));
     const stamp = `${time.hour}:${time.minute}:${time.second} ${Number(time.day)}/${Number(time.month)}/${time.year}`;
-    const entry = [
+    const lines = [
       'Time: ' + stamp, 'Staff Name: ' + staffName,
       'Receipt No:' + (receiptNo ? ' ' + receiptNo : ''),
       'Reschedule Code:' + (rescheduleCode ? ' ' + rescheduleCode : '')
-    ].join('\n');
-    const body = [note, previous?.legacy ? '' : previous?.text, entry].filter(Boolean).join('\n\n');
+    ];
+    if (reason != null) lines.push('Reason:' + (reason ? ' ' + reason : ''));
+    const body = [note, previous?.legacy ? '' : previous?.text, lines.join('\n')].filter(Boolean).join('\n\n');
     return previous?.legacy ? previous.text + '\n' + body : body;
   }
 
@@ -722,7 +727,10 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
           const option=document.createElement('option');option.value=value;option.textContent=label;control.appendChild(option);
         }
         control.value='';
-        control.addEventListener('change',()=>field.classList.toggle('wyAfterStatusOn',!!control.value));
+        control.addEventListener('change', () => {
+          field.classList.toggle('wyAfterStatusOn', !!control.value);
+          refreshBookingFields();
+        });
         field.append(text,control);
       }
       if(nativeChoice) {
@@ -732,6 +740,9 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       if(existing)resetAfterStatus();
     }
     let bookingFields, bookingInputs, fieldBookingID, pendingRemarks;
+    function refreshBookingFields() {
+      ensureBookingFields(editor.querySelector('[name="strFacilityBookingID"]')?.value);
+    }
     function ensureBookingFields(bookingID) {
       const items = editor.querySelector('.record-items');
       if (!items) return null;
@@ -745,9 +756,12 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
             color:var(--wy-form-muted,#5C6B68);font:600 12px var(--wy-font);
           }
           label {display:grid;grid-template-columns:max-content minmax(0,1fr);align-items:center;gap:6px}
+          label.reason {grid-column:span 2}
+          label[hidden] {display:none}
           @media (max-width:640px) {
             :host {grid-template-columns:minmax(0,1fr)}
             label {grid-template-columns:115px minmax(0,1fr)}
+            label.reason {grid-column:auto}
           }
           input {
             box-sizing:border-box;width:100%;min-width:0;height:36px;padding:7px 10px;
@@ -761,9 +775,9 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         fields.append(fieldStyle);
         bookingInputs = {};
         for (const [name, caption] of Object.entries({
-          staffName:staffNamePrefix, receiptNo:'Receipt No：', rescheduleCode:'Reschedule Code：'
+          staffName:staffNamePrefix, receiptNo:'Receipt No：', rescheduleCode:'Reschedule Code：', reason:'Reason：'
         })) {
-          const label = el('label');
+          const label = el('label', null, name);
           const input = el('input');
           input.type = 'text';
           input.autocomplete = 'off';
@@ -784,7 +798,8 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         items.insertBefore(bookingFields, remarksRow);
       }
       const record = bookingID && data.find(r => String(r.FacilityBookingID) === bookingID);
-      if (record && isInactiveBooking(record)) {
+      const locked = !!record && isInactiveBooking(record);
+      if (locked) {
         const remarks = record.Remarks ?? remarksRow?.querySelector('textarea')?.value;
         const latest = readBookingRemarks(remarks).entries.at(-1);
         for (const [name, input] of Object.entries(bookingInputs)) {
@@ -798,6 +813,16 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         for (const input of Object.values(bookingInputs)) input.readOnly = false;
         bookingInputs.staffName.setAttribute('aria-required', 'true');
       }
+      const changeTo = bookingID ? select('strStatus') : editor.querySelector('.wyAfterStatus select');
+      const selectedOption = changeTo?.selectedOptions[0];
+      const selected = selectedOption && paymentState({
+        Status:changeTo.value, StatusDesc:selectedOption.textContent
+      });
+      const status = ['PAID','PENDING','OVERDUE','已取消'].includes(selected)
+        ? selected : record ? paymentState(record) : 'PENDING';
+      bookingInputs.receiptNo.parentElement.hidden = !locked && status !== 'PAID';
+      bookingInputs.rescheduleCode.parentElement.hidden = !locked && status !== 'PAID';
+      bookingInputs.reason.parentElement.hidden = locked ? !C.cancelled(record) : status !== '已取消';
       return bookingInputs;
     }
     function clearBookingFields() {
@@ -851,8 +876,10 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         toast('請在 Staff Name 輸入至少一個英文字母或中文字。', true);
         return;
       }
+      const visibleValue = input => input.parentElement.hidden ? undefined : input.value.trim();
       if (!writeBookingEntry({
-        staffName, receiptNo:inputs.receiptNo.value.trim(), rescheduleCode:inputs.rescheduleCode.value.trim()
+        staffName, receiptNo:visibleValue(inputs.receiptNo), rescheduleCode:visibleValue(inputs.rescheduleCode),
+        reason:visibleValue(inputs.reason)
       })) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -934,9 +961,10 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     // jQuery is needed for native programmatic .trigger('change') events.
     if (jq) {
       jq(editor).on('change.wyBookingFormV2','select[name="strBlock"],select[name="strFloor"],select[name="strFlat"]',schedule);
+      jq(editor).on('change.wyBookingFormV2','select[name="strStatus"]',refreshBookingFields);
       jq(editor).on('save-success.wyBookingFormV2 submit-action-success.wyBookingFormV2', (event, action) => {
         if (event.target !== editor) return;
-        if (event.type === 'save-success' || ['confirm','savedetail'].includes(String(action).toLowerCase())) {
+        if (event.type === 'save-success' || ['confirm','savedetail','cancelbook'].includes(String(action).toLowerCase())) {
           pendingRemarks = null;
           if (!bookingInputs?.staffName.readOnly) clearBookingFields();
         }
