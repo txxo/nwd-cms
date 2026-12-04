@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.83
+// @version      1.3.84
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.83: require Staff Name when saving changes to an existing booking.
+  /* 1.3.84: keep Staff Name editable when the CMS locks its native booking fields.
+     1.3.83: require Staff Name when saving changes to an existing booking.
      1.3.82: place Staff Name directly above Remarks in the booking form.
      1.3.81: require a staff name for new bookings and display it in the timetable tooltip.
      1.3.80: bounded parallel loading; per-load blocking detail deduplication; indexed native updates; coalesced redraws.
@@ -462,7 +463,6 @@ style.textContent += `
 .edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .Status .wyAfterStatus select {width:auto!important;min-width:130px;min-height:36px;padding:6px 10px;border:1px solid var(--wy-form-border,#CBD3D0);border-radius:3px;background:#fff;color:var(--wy-form-text,#1E2B2A);font:13px var(--wy-font)}
 .edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .Status .wyAfterStatus.wyAfterStatusOn select {border-color:var(--wy-lawn,#3E7D4F)!important;box-shadow:inset 3px 0 0 var(--wy-lawn,#3E7D4F);font-weight:600}
 .edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .wyStaffName {grid-column:1 / -1;display:grid;grid-template-columns:max-content minmax(0,280px);align-items:center;gap:8px;color:var(--wy-form-muted,#5C6B68);font:600 12px var(--wy-font)}
-.edit-page-details[data-save*="FacilityBookingServices.asmx/FacilityBooking"] .wyStaffName input[aria-invalid=true] {border-color:var(--wy-red,#B4412F)!important}
 
 /* Quiet native steps and the save toast. */
 html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!important;pointer-events:none!important}
@@ -689,18 +689,31 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       field.hidden=!!existing;
       if(existing)resetAfterStatus();
     }
-    let staffField, staffBookingID;
+    let staffField, staffInput, staffBookingID;
     function ensureStaffName(bookingID) {
       const items = editor.querySelector('.record-items');
       if (!items) return null;
       if (!staffField) {
-        staffField = el('label', null, 'wyStaffName');
-        const input = el('input');
-        input.type = 'text';
-        input.autocomplete = 'off';
-        input.setAttribute('aria-required', 'true');
-        input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
-        staffField.append(el('span', 'Staff Name：'), input);
+        staffField = el('div', null, 'wyStaffName');
+        staffInput = el('input');
+        staffInput.id = 'staff-name';
+        staffInput.type = 'text';
+        staffInput.autocomplete = 'off';
+        staffInput.setAttribute('aria-required', 'true');
+        staffInput.addEventListener('input', () => staffInput.removeAttribute('aria-invalid'));
+        const label = el('label', staffNamePrefix);
+        label.htmlFor = staffInput.id;
+        const fieldStyle = el('style', `
+          input {
+            box-sizing:border-box;width:100%;min-width:0;height:36px;padding:7px 10px;
+            border:1px solid var(--wy-form-border,#CBD3D0);border-radius:3px;
+            background:#fff;color:var(--wy-form-text,#1E2B2A);font:13px/20px var(--wy-font);
+          }
+          input:focus-visible {outline:2px solid #2D6A8F;outline-offset:1px}
+          input[aria-invalid=true] {border-color:var(--wy-red,#B4412F)}
+        `);
+        // Keep the custom control outside the CMS's bulk input selectors.
+        staffField.attachShadow({mode:'open'}).append(fieldStyle, label, staffInput);
       }
       if (staffBookingID !== bookingID) {
         resetStaffName();
@@ -710,13 +723,12 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       if (staffField.parentElement !== items || (remarksRow && staffField.nextElementSibling !== remarksRow)) {
         items.insertBefore(staffField, remarksRow);
       }
-      return staffField.querySelector('input');
+      return staffInput;
     }
     function resetStaffName() {
-      const input = staffField?.querySelector('input');
-      if (!input) return;
-      input.value = '';
-      input.removeAttribute('aria-invalid');
+      if (!staffInput) return;
+      staffInput.value = '';
+      staffInput.removeAttribute('aria-invalid');
     }
     function writeStaffNameToRemarks(staffName) {
       const remarks = editor.querySelector('.field.remarks textarea, textarea[name="strRemarks"]');
