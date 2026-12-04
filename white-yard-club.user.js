@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.85
+// @version      1.3.86
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.85: keep the latest two timestamped staff entries in booking Remarks and the tooltip.
+  /* 1.3.86: show Remarks and locked staff details for Overdue / Cancelled bookings.
+     1.3.85: keep the latest two timestamped staff entries in booking Remarks and the tooltip.
      1.3.84: keep Staff Name editable when the CMS locks its native booking fields.
      1.3.83: require Staff Name when saving changes to an existing booking.
      1.3.82: place Staff Name directly above Remarks in the booking form.
@@ -305,13 +306,15 @@ body {background:#fff!important;color:var(--wy-text);font-family:var(--wy-font)!
 
 /* Inactive list uses its own column widths; never inherits the time-column width. */
 #wyDailySheet .wyInactive[hidden] {display:none!important}
-#wyDailySheet .wyInactive table {min-width:1000px}
+#wyDailySheet .wyInactive table {min-width:1180px}
 #wyDailySheet .wyInactive th:first-child {width:190px}
 #wyDailySheet .wyInactive th:nth-child(2) {width:24%}
 #wyDailySheet .wyInactive th:nth-child(3) {width:110px}
 #wyDailySheet .wyInactive th:nth-child(4) {width:140px}
+#wyDailySheet .wyInactive th:nth-child(5) {width:180px}
 #wyDailySheet .wyInactive td {padding:7px 8px;line-height:1.5;word-break:normal;overflow-wrap:anywhere}
 #wyDailySheet .wyInactive td:first-child {white-space:nowrap;overflow-wrap:normal;word-break:normal}
+#wyDailySheet .wyInactive .wyInactiveRemark {white-space:pre-wrap;text-align:left}
 #wyDailySheet button.wyInactiveRecord {min-height:28px;padding:2px 4px;border:0;border-radius:3px;background:transparent;color:var(--wy-accent);font-size:12px;font-weight:600;white-space:nowrap;word-break:normal;overflow-wrap:normal;text-decoration:underline;text-underline-offset:3px}
 #wyDailySheet button.wyInactiveRecord:hover {background:var(--wy-hover)}
 #wyNineDayForecast .wyForecastHeading {align-items:center}
@@ -542,7 +545,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 `;
 
   const staffNamePrefix = 'Staff Name：';
-  const bookingEntryPattern = /(?:^|\r?\n(?:\r?\n)?)(Time: \d{2}:\d{2}:\d{2} \d{1,2}\/\d{1,2}\/\d{4}\r?\nStaff Name:[ \t]*([^\r\n]*)\r?\nReceipt No:[^\r\n]*\r?\nReschedule Code:[^\r\n]*)/g;
+  const bookingEntryPattern = /(?:^|\r?\n(?:\r?\n)?)(Time: \d{2}:\d{2}:\d{2} \d{1,2}\/\d{1,2}\/\d{4}\r?\nStaff Name:[ \t]*([^\r\n]*)\r?\nReceipt No:[ \t]*([^\r\n]*)\r?\nReschedule Code:[ \t]*([^\r\n]*))/g;
   const bookingEntryClock = new Intl.DateTimeFormat('en-GB', {
     timeZone:'Asia/Hong_Kong', hourCycle:'h23', hour:'2-digit', minute:'2-digit', second:'2-digit',
     day:'numeric', month:'numeric', year:'numeric'
@@ -553,11 +556,14 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     const entries = [];
     const legacy = /^Staff Name：([^\r\n]+)(?:\r\n|[\r\n]|$)/.exec(remarks);
     if (legacy?.[1].trim()) {
-      entries.push({text:staffNamePrefix + legacy[1], staffName:legacy[1].trim(), legacy:true});
+      entries.push({
+        text:staffNamePrefix + legacy[1], staffName:legacy[1].trim(),
+        receiptNo:'', rescheduleCode:'', legacy:true
+      });
       remarks = remarks.slice(legacy[0].length);
     }
-    const note = remarks.replace(bookingEntryPattern, (_, text, staffName) => {
-      entries.push({text, staffName:staffName.trim()});
+    const note = remarks.replace(bookingEntryPattern, (_, text, staffName, receiptNo, rescheduleCode) => {
+      entries.push({text, staffName:staffName.trim(), receiptNo:receiptNo.trim(), rescheduleCode:rescheduleCode.trim()});
       return '';
     });
     return {note, entries:entries.slice(-2)};
@@ -575,6 +581,14 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     ].join('\n');
     const body = [note, previous?.legacy ? '' : previous?.text, entry].filter(Boolean).join('\n\n');
     return previous?.legacy ? previous.text + '\n' + body : body;
+  }
+
+  function formatBookingRemarks({note, entries}) {
+    return [note, ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+  }
+
+  function isInactiveBooking(record) {
+    return C.overdue(record) || C.cancelled(record);
   }
 
 /* Booking form enhancements use the native controls and save/close handlers. */
@@ -741,6 +755,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
             background:#fff;color:var(--wy-form-text,#1E2B2A);font:13px/20px var(--wy-font);
           }
           input:focus-visible {outline:2px solid #2D6A8F;outline-offset:1px}
+          input[readonly] {background:#EFF3F0}
           input[aria-invalid=true] {border-color:var(--wy-red,#B4412F)}
         `);
         fields.append(fieldStyle);
@@ -767,6 +782,21 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       const remarksRow = items.querySelector(':scope > :is(.field.remarks,.field:has(textarea[name="strRemarks"]))');
       if (bookingFields.parentElement !== items || (remarksRow && bookingFields.nextElementSibling !== remarksRow)) {
         items.insertBefore(bookingFields, remarksRow);
+      }
+      const record = bookingID && data.find(r => String(r.FacilityBookingID) === bookingID);
+      if (record && isInactiveBooking(record)) {
+        const remarks = record.Remarks ?? remarksRow?.querySelector('textarea')?.value;
+        const latest = readBookingRemarks(remarks).entries.at(-1);
+        for (const [name, input] of Object.entries(bookingInputs)) {
+          input.value = latest?.[name] ?? '';
+          input.readOnly = true;
+        }
+        bookingInputs.staffName.removeAttribute('aria-required');
+        bookingInputs.staffName.removeAttribute('aria-invalid');
+      } else if (bookingInputs.staffName.readOnly) {
+        clearBookingFields();
+        for (const input of Object.values(bookingInputs)) input.readOnly = false;
+        bookingInputs.staffName.setAttribute('aria-required', 'true');
       }
       return bookingInputs;
     }
@@ -811,6 +841,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       }
       const inputs = ensureBookingFields(existing);
       const staffInput = inputs?.staffName;
+      if (staffInput?.readOnly) return;
       const staffName = staffInput?.value.trim() ?? '';
       if (!/[a-zA-Z\p{Unified_Ideograph}\u3007]/u.test(staffName)) {
         event.preventDefault();
@@ -907,7 +938,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         if (event.target !== editor) return;
         if (event.type === 'save-success' || ['confirm','savedetail'].includes(String(action).toLowerCase())) {
           pendingRemarks = null;
-          clearBookingFields();
+          if (!bookingInputs?.staffName.readOnly) clearBookingFields();
         }
       });
     } else editor.addEventListener('change',schedule);
@@ -1584,15 +1615,16 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     hideHoverDetails();hoverOwner=owner;hoverDetails=el('div',null,'wyHoverDetails');
     hoverDetails.id='wyBookingTooltip';hoverDetails.setAttribute('role','tooltip');owner.setAttribute('aria-describedby',hoverDetails.id);
     hoverDetails.append(el('strong',r.RefNo || '預訂詳情'));
-    const {note, entries} = readBookingRemarks(r.Remarks);
-    const remarks = [note, ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+    const history = readBookingRemarks(r.Remarks);
+    const remarks = formatBookingRemarks(history);
     const details = [
       ['設施',r.FacilityName], ['場地',r.ItemVenue || r.Venue],
       ['單位',r.BlockFloorFlat || C.unit(r)], ['住戶',r.ResidentName || r.ResidentNameSpare],
       ['日期',C.dmy(C.day(r.Date))], ['時段',(r.TimeFrom || '')+'–'+(r.TimeTo || '')],
       ['付款狀態',paymentState(r)], ['付款金額',bookingFee(r)], ['建立時間',createdTime(r)],
       ['Last Update',r.ModifiedBy ?? r.LastUpdate ?? r.LastUpdatedBy ?? originalLastUpdate(r)],
-      ['Staff Name',entries.at(-1)?.staffName || '—'], ['備註',entries.length ? '\n' + remarks : note || '—']
+      ['Staff Name',history.entries.at(-1)?.staffName || '—'],
+      ['備註',history.entries.length ? '\n' + remarks : remarks || '—']
     ];
     for (const [label,value] of details) hoverDetails.append(el('p',label+'：'+(value ?? '—')));
     panel.append(hoverDetails);positionHoverDetails(x,y);
@@ -2209,12 +2241,12 @@ function updateDateLabel() {
   }
   function renderInactive() {
     inactiveSection.replaceChildren();
-    const records=data.filter(r=>C.day(r.Date)===shownDate && (C.overdue(r)||C.cancelled(r)));
+    const records=data.filter(r=>C.day(r.Date)===shownDate && isInactiveBooking(r));
     inactiveSection.hidden=!records.length;
     if(!records.length)return;
     inactiveSection.append(el('div','當日 Overdue / Cancelled 記錄（'+records.length+' 筆）','wyInactiveTitle'));
     const listTable=el('table'), head=el('thead'), header=el('tr');
-    for(const label of ['Ref No','設施','單位','時間','Status'])header.append(el('th',label));
+    for(const label of ['Ref No','設施','單位','時間','Status','Remark'])header.append(el('th',label));
     head.append(header);listTable.append(head);
     const body=el('tbody');
     records.sort((a,b)=>(C.minutes(a.TimeFrom)??9999)-(C.minutes(b.TimeFrom)??9999)||String(a.RefNo||'').localeCompare(String(b.RefNo||'')));
@@ -2223,6 +2255,7 @@ function updateDateLabel() {
       ref.append(button(r.RefNo||String(r.FacilityBookingID),()=>openRecord(r),'wyInactiveRecord'));
       row.append(ref);
       for(const text of [inactiveFacilityLabel(r),C.unit(r),(r.TimeFrom||'')+'–'+(r.TimeTo||''),inactiveStatus(r)])row.append(el('td',text));
+      row.append(el('td',formatBookingRemarks(readBookingRemarks(r.Remarks)) || '—','wyInactiveRemark'));
       body.append(row);
     }
     listTable.append(body);
