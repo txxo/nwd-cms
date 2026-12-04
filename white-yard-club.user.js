@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.82
+// @version      1.3.83
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.82: place Staff Name directly above Remarks in the booking form.
+  /* 1.3.83: require Staff Name when saving changes to an existing booking.
+     1.3.82: place Staff Name directly above Remarks in the booking form.
      1.3.81: require a staff name for new bookings and display it in the timetable tooltip.
      1.3.80: bounded parallel loading; per-load blocking detail deduplication; indexed native updates; coalesced redraws.
      1.3.75: colour mixed-status bookings individually; block repeated create SAVE clicks while saving.
@@ -38,6 +39,7 @@
   let root, panel, table, oldTable;
   let busy = false;
   let bookingSave = null;
+  let automaticConfirmButton;
   let mode = true;
   let data = [];
   let noServiceData = [];
@@ -687,8 +689,8 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       field.hidden=!!existing;
       if(existing)resetAfterStatus();
     }
-    let staffField;
-    function ensureStaffName() {
+    let staffField, staffBookingID;
+    function ensureStaffName(bookingID) {
       const items = editor.querySelector('.record-items');
       if (!items) return null;
       if (!staffField) {
@@ -699,6 +701,10 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         input.setAttribute('aria-required', 'true');
         input.addEventListener('input', () => input.removeAttribute('aria-invalid'));
         staffField.append(el('span', 'Staff Name：'), input);
+      }
+      if (staffBookingID !== bookingID) {
+        resetStaffName();
+        staffBookingID = bookingID;
       }
       const remarksRow = items.querySelector(':scope > .field.remarks');
       if (staffField.parentElement !== items || (remarksRow && staffField.nextElementSibling !== remarksRow)) {
@@ -729,15 +735,15 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       return true;
     }
     function handleSaveClick(event) {
-      const save = event.target.closest?.('.btn-booking,.btn-save');
-      if (save?.closest('.footer.buttons')?.parentElement !== dialog ||
-          editor.querySelector('[name="strFacilityBookingID"]')?.value) return;
+      const save = event.target.closest?.('.btn-booking,.btn-save,.btn-confirm');
+      if (save?.closest('.footer.buttons')?.parentElement !== dialog || save === automaticConfirmButton) return;
+      const existing = editor.querySelector('[name="strFacilityBookingID"]')?.value;
       // Capture runs before native SAVE handlers. A second click must not reach
       // them or overwrite the first submission's remembered settlement plan.
-      if(bookingSave) {
+      if(!existing && bookingSave) {
         event.preventDefault();event.stopImmediatePropagation();return;
       }
-      const staffInput = ensureStaffName();
+      const staffInput = ensureStaffName(existing);
       const staffName = staffInput?.value.trim() ?? '';
       if (!/[a-zA-Z\p{Unified_Ideograph}\u3007]/u.test(staffName)) {
         event.preventDefault();
@@ -752,6 +758,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         event.stopImmediatePropagation();
         return;
       }
+      if (existing) return;
       const status=dialog.querySelector('.wyAfterStatus select')?.value;
       delete editor.dataset.wyAfter;
       beginBookingSave(editor);
@@ -805,12 +812,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       editor.classList.toggle('wyBlockResident',kind==='block');
       updateDate(!!existing);
       ensureAfterStatus(!!existing);
-      if (existing) {
-        resetStaffName();
-        staffField?.remove();
-      } else {
-        ensureStaffName();
-      }
+      ensureStaffName(existing);
       syncDialogVisibility();
       const ground=groundFlatFloor(kind,block,floor,flat);
       const floorChanged=filterOptions(floor,kind==='tower'?(o=>towerFloor(o) && o!==ground.hide):null,originals) || ground.changed;
@@ -830,8 +832,15 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     }
     function schedule(){clearTimeout(timer);timer=setTimeout(update,100);}
     // jQuery is needed for native programmatic .trigger('change') events.
-    if(jq)jq(editor).on('change.wyBookingFormV2','select[name="strBlock"],select[name="strFloor"],select[name="strFlat"]',schedule);
-    else editor.addEventListener('change',schedule);
+    if (jq) {
+      jq(editor).on('change.wyBookingFormV2','select[name="strBlock"],select[name="strFloor"],select[name="strFlat"]',schedule);
+      jq(editor).on('save-success.wyBookingFormV2 submit-action-success.wyBookingFormV2', (event, action) => {
+        if (event.target !== editor) return;
+        if (event.type === 'save-success' || ['confirm','savedetail'].includes(String(action).toLowerCase())) {
+          resetStaffName();
+        }
+      });
+    } else editor.addEventListener('change',schedule);
     const observer=new MutationObserver(schedule);
     observer.observe(editor,{childList:true,subtree:true});
     const visibilityObserver=new MutationObserver(() => {
@@ -1334,7 +1343,10 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         });
         poll = setInterval(() => { if (opened.editor.querySelector('.validate-error')) done('invalid'); }, 100);
         timer = setTimeout(() => done('timeout'), 10000);
-        opened.confirm.click();
+        // This confirmation completes a creation that already captured Staff Name.
+        automaticConfirmButton = opened.confirm;
+        try { opened.confirm.click(); }
+        finally { automaticConfirmButton = null; }
       });
       if (outcome === 'invalid') throw Error('原表單要求補充資料（例如聯絡電話或付款方式）。已預選 ' + label + '，補完後請按 SAVE。');
       if (outcome === 'timeout') throw Error('原系統沒有回應，請在原記錄中確認狀態。');
