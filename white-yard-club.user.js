@@ -16,7 +16,7 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.81: require a staff name when creating a facility booking.
+  /* 1.3.81: require a staff name for new bookings and display it in the timetable tooltip.
      1.3.80: bounded parallel loading; per-load blocking detail deduplication; indexed native updates; coalesced redraws.
      1.3.75: colour mixed-status bookings individually; block repeated create SAVE clicks while saving.
      1.3.74: show only the create-time Change To while creating; retain the native status controls for existing bookings.
@@ -534,6 +534,18 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 }
 `;
 
+  // Staff Name is stored on the first line of the native Remarks field.
+  const staffNamePrefix = 'Staff Name：';
+  function readBookingRemarks(value) {
+    const remarks = String(value ?? '');
+    const firstLine = remarks.split(/\r\n|[\r\n]/, 1)[0];
+    if (!firstLine.startsWith(staffNamePrefix)) return {staffName:'', note:remarks};
+    const staffName = firstLine.slice(staffNamePrefix.length).trim();
+    if (!staffName) return {staffName:'', note:remarks};
+    const note = remarks.slice(firstLine.length).replace(/^(?:\r\n|[\r\n])/, '');
+    return {staffName, note};
+  }
+
 /* Booking form enhancements use the native controls and save/close handlers. */
 (function wyBookingFormEnhancements() {
   'use strict';
@@ -681,7 +693,6 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       if (!staffField) {
         staffField = el('label', null, 'wyStaffName');
         const input = el('input');
-        // Leave the input unnamed so it stays out of the native save payload.
         input.type = 'text';
         input.autocomplete = 'off';
         input.setAttribute('aria-required', 'true');
@@ -697,6 +708,22 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       input.value = '';
       input.removeAttribute('aria-invalid');
     }
+    function writeStaffNameToRemarks(staffName) {
+      const remarks = editor.querySelector('.field.remarks textarea, textarea[name="strRemarks"]');
+      if (!remarks || remarks.matches(':disabled') || remarks.readOnly) {
+        toast('找不到可儲存 Staff Name 的備註欄，請重新開啟預訂表格。', true);
+        return false;
+      }
+      const {note} = readBookingRemarks(remarks.value);
+      const value = staffNamePrefix + staffName + (note ? '\n' + note : '');
+      if (remarks.maxLength >= 0 && value.length > remarks.maxLength) {
+        toast('Staff Name 和備註的總長度超過上限，請縮短後再儲存。', true);
+        remarks.focus();
+        return false;
+      }
+      remarks.value = value;
+      return true;
+    }
     function handleSaveClick(event) {
       const save = event.target.closest?.('.btn-booking,.btn-save');
       if (save?.closest('.footer.buttons')?.parentElement !== dialog ||
@@ -706,13 +733,19 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       if(bookingSave) {
         event.preventDefault();event.stopImmediatePropagation();return;
       }
-      const staffName = ensureStaffName();
-      if (!staffName || !/[a-zA-Z\p{Unified_Ideograph}\u3007]/u.test(staffName.value)) {
+      const staffInput = ensureStaffName();
+      const staffName = staffInput?.value.trim() ?? '';
+      if (!/[a-zA-Z\p{Unified_Ideograph}\u3007]/u.test(staffName)) {
         event.preventDefault();
         event.stopImmediatePropagation();
-        staffName?.setAttribute('aria-invalid', 'true');
-        staffName?.focus();
+        staffInput?.setAttribute('aria-invalid', 'true');
+        staffInput?.focus();
         toast('請在 Staff Name 輸入至少一個英文字母或中文字。', true);
+        return;
+      }
+      if (!writeStaffNameToRemarks(staffName)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
         return;
       }
       const status=dialog.querySelector('.wyAfterStatus select')?.value;
@@ -1465,7 +1498,16 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     hideHoverDetails();hoverOwner=owner;hoverDetails=el('div',null,'wyHoverDetails');
     hoverDetails.id='wyBookingTooltip';hoverDetails.setAttribute('role','tooltip');owner.setAttribute('aria-describedby',hoverDetails.id);
     hoverDetails.append(el('strong',r.RefNo || '預訂詳情'));
-    for (const [label,value] of [['設施',r.FacilityName],['場地',r.ItemVenue || r.Venue],['單位',r.BlockFloorFlat || C.unit(r)],['住戶',r.ResidentName || r.ResidentNameSpare],['日期',C.dmy(C.day(r.Date))],['時段',(r.TimeFrom || '')+'–'+(r.TimeTo || '')],['付款狀態',paymentState(r)],['付款金額',bookingFee(r)],['建立時間',createdTime(r)],['Last Update',r.ModifiedBy ?? r.LastUpdate ?? r.LastUpdatedBy ?? originalLastUpdate(r)],['備註',r.Remarks || '—']]) hoverDetails.append(el('p',label+'：'+(value ?? '—')));
+    const {staffName, note} = readBookingRemarks(r.Remarks);
+    const details = [
+      ['設施',r.FacilityName], ['場地',r.ItemVenue || r.Venue],
+      ['單位',r.BlockFloorFlat || C.unit(r)], ['住戶',r.ResidentName || r.ResidentNameSpare],
+      ['日期',C.dmy(C.day(r.Date))], ['時段',(r.TimeFrom || '')+'–'+(r.TimeTo || '')],
+      ['付款狀態',paymentState(r)], ['付款金額',bookingFee(r)], ['建立時間',createdTime(r)],
+      ['Last Update',r.ModifiedBy ?? r.LastUpdate ?? r.LastUpdatedBy ?? originalLastUpdate(r)],
+      ['Staff Name',staffName || '—'], ['備註',note || '—']
+    ];
+    for (const [label,value] of details) hoverDetails.append(el('p',label+'：'+(value ?? '—')));
     panel.append(hoverDetails);positionHoverDetails(x,y);
   }
   function attachHoverDetails(target,r) {
