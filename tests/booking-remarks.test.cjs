@@ -7,9 +7,26 @@ const vm = require('node:vm');
 const source = readFileSync(join(__dirname, '../white-yard-club.user.js'), 'utf8');
 const start = source.indexOf('  const staffNamePrefix');
 const end = source.indexOf('/* Booking form enhancements', start);
-const {appendBookingEntry, readBookingRemarks, formatBookingRemarks} = vm.runInNewContext(
-  source.slice(start, end) + '\n({appendBookingEntry, readBookingRemarks, formatBookingRemarks})'
+const core = source.slice(source.indexOf('(function reservationCore()'),source.lastIndexOf(');'));
+const {appendBookingEntry, readBookingRemarks, formatBookingRemarks, bookingMode} = vm.runInNewContext(
+  source.slice(start, end) + '\n({appendBookingEntry, readBookingRemarks, formatBookingRemarks, bookingMode})',
+  {C:vm.runInNewContext(core)}
 );
+
+test('existing bookings require explicit edit and automatic settlement only applies to the matching ID', () => {
+  assert.equal(bookingMode('', null, false), 'create');
+  for (const Status of ['PEND','PAID']) {
+    assert.equal(bookingMode('12', {Status}, false, '13'), 'view');
+    assert.equal(bookingMode('12', {Status}, true), 'edit');
+    assert.equal(bookingMode('12', {Status}, false, '12'), 'automatic');
+  }
+});
+
+test('archived bookings stay locked even if an editor is reused', () => {
+  for (const record of [{Status:'EXPI'}, {Status:'CAN'}, {IsCancelled:true}, {StatusDesc:'Overdue'}]) {
+    assert.equal(bookingMode('12', record, true, '12'), 'archive');
+  }
+});
 
 const fields = (staffName, receiptNo = '', rescheduleCode = '') => ({staffName, receiptNo, rescheduleCode});
 const date = day => new Date(`2026-12-0${day}T13:00:00Z`);
