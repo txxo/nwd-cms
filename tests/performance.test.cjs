@@ -95,6 +95,18 @@ test('adjacent preview reuses only the matching count once and fetches current r
   assert.equal(calls.length, 4);
 });
 
+test('zero and full-page previews are rechecked before deciding whether to stop', async () => {
+  for (const previous of [0,100]) {
+    let calls = 0;
+    const {context} = loadHarness(async () => ({d:++calls === 1 ? previous : previous+1}));
+    context.scheduleReady = true;
+    context.previewCount(context.dateInput.value);
+    const query = {...context.bookingQuery(who, context.dateInput.value), strFacilityID:''};
+    const result = await context.bookingCount(query,new AbortController().signal);
+    assert.equal(result.d,previous+1);
+  }
+});
+
 test('load merges statuses deterministically despite out-of-order responses', async () => {
   const h=loadHarness(async (method,payload) => {
     await pause(payload.strStatus === 'CAN' ? 10 : 1);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.90
+// @version      1.3.91
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.90: compact booking details and expandable cancellation history.
+  /* 1.3.91: distinguish FPS payments and show schedule freshness beside controls.
+     1.3.90: compact booking details and expandable cancellation history.
      1.3.89: pin timetable axes and track Hong Kong local time.
      1.3.88: reuse schedule cells, coalesce background work and cache hover measurements.
      1.3.87: show payment details for Settled and a Reason for Cancelled in the booking editor.
@@ -160,7 +161,6 @@
 #wyDailySheet input[type=date] {border:1px solid var(--wy-border);border-radius:4px;padding:6px;font:inherit;}
 #wyDailySheet label {display:inline-flex;gap:5px;align-items:center;}
 #wyDailySheet .wyDate {text-align:center;margin:1px 0;}
-#wyDailySheet .wyStatus {background:#f2f5f6;padding:9px;margin-bottom:12px;line-height:1.6;}
 #wyDailySheet .wyError {background:#fff0ed;color:#913b27;}
 #wyDailySheet .wyScroll {overflow-x:auto;}
 #wyDailySheet table {width:100%;border-collapse:collapse;table-layout:fixed;min-width:1450px;}
@@ -180,9 +180,7 @@
 #wyDailySheet td.wyBookable {cursor:pointer;}
 #wyDailySheet td.wyBookable:hover {background:var(--wy-hover);}
 #wyDailySheet .wyInactive {margin-top:18px;}
-#wyDailySheet .wyInactive table {min-width:850px;}
 #wyDailySheet .wyInactive tr {height:auto;}
-#wyDailySheet .wyInactive td {padding:8px 5px;}
 #wyDailySheet .wyInactiveTitle {font-weight:bold;margin-bottom:10px;}
 #wyDailySheet .wyHoverDetails {position:fixed;z-index:2147483601;width:350px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;overscroll-behavior:contain;background:white;color:var(--wy-text);border:1px solid var(--wy-border);border-radius:3px;padding:14px;box-shadow:0 5px 20px #0003;text-align:left;font-size:13px;}
 #wyDailySheet .wyDetailHead {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:16px;overflow-wrap:anywhere}
@@ -331,9 +329,7 @@ body {background:#fff!important;color:var(--wy-text);font-family:var(--wy-font)!
 #wyDailySheet button.wyInactiveRecord {min-height:28px;padding:2px 4px;border:0;border-radius:3px;background:transparent;color:var(--wy-accent);font-size:12px;font-weight:600;white-space:nowrap;word-break:normal;overflow-wrap:normal;text-decoration:underline;text-underline-offset:3px}
 #wyDailySheet button.wyInactiveRecord:hover {background:var(--wy-hover)}
 #wyNineDayForecast .wyForecastHeading {align-items:center}
-#wyNineDayForecast .wyStatus {margin-left:auto;min-width:0;max-width:100%;padding:0;background:transparent;color:var(--wy-muted);font:normal 11px var(--wy-font);line-height:1.5;white-space:normal;overflow-wrap:anywhere}
-#wyNineDayForecast .wyStatus.wyError {padding:4px 8px;background:#fff0eb;color:#943d2c;border-radius:4px}
-@media(max-width:900px) {#wyNineDayForecast .wyStatus {flex-basis:100%;margin-left:0}}
+
 
 
 /* Align every TreeView label to the same left edge; keep native toggle cells. */
@@ -356,10 +352,7 @@ body {background:#fff!important;color:var(--wy-text);font-family:var(--wy-font)!
 @keyframes wyScheduleSpin {to {transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce) {#wyDailySheet .wyLoadingSpinner {animation:none}}
 `;
-  document.head.appendChild(style);
-
-/* 貼在腳本原有 document.head.appendChild(style); 的下一行即可。 */
-style.textContent += `
+  style.textContent += `
 /* BOOKING form UI v2.1 · append after the existing style block.
    Scope only the native FacilityBooking editor, keeping all original handlers,
    field visibility, readonly states, select options and validation. */
@@ -517,7 +510,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 #wyDailySheet .wyCalendarInput {border-color:#B7C2BD;font-weight:700}
 #wyDailySheet .wyDate {margin:8px 0 10px;font-size:20px;line-height:1.3;font-weight:700;letter-spacing:.04em;color:var(--wy-ink)}
 #wyDailySheet .wyWeatherIcons {border-radius:3px}
-#wyDailySheet .wyStatus.wyError,#wyNineDayForecast .wyStatus.wyError {border-left:4px solid var(--wy-red);border-radius:0 3px 3px 0}
+#wyDailySheet .wyStatus.wyError {border-left:4px solid var(--wy-red);border-radius:0 3px 3px 0}
 #wyDailySheet .wyWarning {background:#FBF1D4;border-left:4px solid var(--wy-ochre);border-radius:0 3px 3px 0}
 
 /* Timetable */
@@ -534,7 +527,18 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 #wyDailySheet td.wyMixedCell {background:#fff;box-shadow:none}
 #wyDailySheet .wyMixedCell .wyBooking.wySettled {background:var(--wy-paid);box-shadow:inset 3px 0 0 var(--wy-lawn);padding-left:5px}
 #wyDailySheet .wyMixedCell .wyBooking.wyPending {background:var(--wy-pending);box-shadow:inset 3px 0 0 var(--wy-ochre);padding-left:5px}
-#wyDailySheet .wyBooking .wyBookingUnit {color:var(--wy-ink)}
+#wyDailySheet td.wyFPSCell,#wyDailySheet .wyMixedCell .wyBooking.wyFPS {background:#E3F1FC;box-shadow:inset 4px 0 0 #3180B5}
+#wyDailySheet .wyBooking.wyFPS .wyPayment {color:#155680}
+#wyDailySheet .wyBooking {padding:1px 3px;column-gap:3px;font-variant-numeric:tabular-nums}
+#wyDailySheet .wyBooking .wyBookingUnit {color:var(--wy-ink);font-size:13px;text-align:left}
+#wyDailySheet .wyBooking :is(.wySport,.wyBookingUnit) {white-space:nowrap!important;text-overflow:ellipsis;overflow:hidden;text-align:left}
+#wyDailySheet .wyBooking :is(.wyBookingTime,.wyPayment) {text-align:right}
+#wyDailySheet .wyBar .wyStatus {display:flex;align-items:center;gap:7px;margin:0;font-variant-numeric:tabular-nums}
+#wyDailySheet .wyStatus:is(.wyFresh,.wyStale,.wyError)::before {content:"";flex:none;width:8px;height:8px;background:#37824d;border-radius:50%}
+#wyDailySheet .wyStatus.wyStale::before {background:#c38116}
+#wyDailySheet .wyStatus.wyError::before {background:var(--wy-red)}
+#wyDailySheet[aria-busy=true] .wyStatus::before {content:"";width:10px;height:10px;border:2px solid var(--wy-border);border-top-color:var(--wy-accent);border-radius:50%;animation:wyScheduleSpin .8s linear infinite}
+@media(prefers-reduced-motion:reduce) {#wyDailySheet[aria-busy=true] .wyStatus::before {animation:none}}
 #wyDailySheet .wyBooking .wySport {color:#44524F}
 #wyDailySheet .wyPending .wyPayment {background:transparent;color:#8A5A00}
 #wyDailySheet .wySettled .wyPayment {background:transparent;color:#1F5A33}
@@ -553,9 +557,12 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 
 @media print {
   #wyDailySheet td.wySettledCell {border-left:4px solid var(--wy-lawn)}
+  #wyDailySheet td.wyFPSCell {border-left:4px solid #3180B5}
   #wyDailySheet td.wyPendingCell {border-left:4px solid var(--wy-ochre)}
 }
 `;
+
+  document.head.appendChild(style);
 
   const staffNamePrefix = 'Staff Name：';
   const bookingEntryPattern = /(?:^|\r?\n(?:\r?\n)?)(Time: \d{2}:\d{2}:\d{2} \d{1,2}\/\d{1,2}\/\d{4}\r?\nStaff Name:[ \t]*([^\r\n]*)\r?\nReceipt No:[ \t]*([^\r\n]*)\r?\nReschedule Code:[ \t]*([^\r\n]*)(?:\r?\nReason:[ \t]*([^\r\n]*))?)/g;
@@ -1049,9 +1056,15 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     return { estate, user };
   }
 
-  function say(text, error = false) {
+  let staleTimer;
+  function say(text, error = false, success = false) {
+    clearTimeout(staleTimer);
     status.textContent = text;
-    status.className = 'wyStatus' + (error ? ' wyError' : '');
+    status.className = 'wyStatus' + (error ? ' wyError' : success ? ' wyFresh' : '');
+    if (success) staleTimer = setTimeout(() => {
+      status.classList.replace('wyFresh','wyStale');
+      status.textContent += ' · 已超過 5 分鐘，建議重新讀取';
+    },300000);
   }
 
   function setScheduleLoading(active, selected) {
@@ -1251,6 +1264,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       // Recheck page boundaries where a new row would otherwise go unseen.
       if (Number(result?.d) % 100 > 0) return result;
     }
+    if (query.strStatus === null) cancelPreview();
     return invoke('GetFacliltyBookingTotalNumber', query, signal);
   }
 
@@ -1340,14 +1354,11 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       shownDate = selected;
       render();
 
-      say(
-        '已完整讀取 ' + all.length +
-        ' 筆預訂；當日 Out of Service：' + blockCheck.rows.length + ' 筆。更新時間：' +
-        new Date().toLocaleTimeString('zh-HK', {
-          timeZone: 'Asia/Hong_Kong',
-          hour12: false
-        })
-      );
+      const daily = all.filter(r => C.day(r.Date) === selected);
+      const archived = daily.filter(r => C.cancelled(r) || C.overdue(r)).length;
+      const stamp = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Hong_Kong',hourCycle:'h23'});
+      say('更新 ' + stamp + '　預訂 ' + (daily.length-archived) + '　封鎖 ' + blockCheck.rows.length +
+          '　Overdue / Cancelled ' + archived, false, true);
     } catch (e) {
       // A failed branch must cancel sibling requests as well as stop queued jobs.
       runController.abort();
@@ -1660,8 +1671,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     });
     table.addEventListener('mouseleave', hideGridLocator);
     table.addEventListener('click', hideGridLocator);
-    window.addEventListener('scroll', hideGridLocator, true);
-    window.addEventListener('resize', hideGridLocator);
+
   }
   let hoverDetails, hoverTimer, hoverOwner, hoverFrame, hoverSize, hoverX, hoverY;
   function hideHoverDetails() {
@@ -1751,7 +1761,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     target.addEventListener('mouseenter', e => {
       clearTimeout(hoverTimer);
       if (hoverOwner === target) return;
-      positionHoverDetails(e.clientX,e.clientY);
+      hoverX=e.clientX;hoverY=e.clientY;
       hoverTimer = setTimeout(() => showHoverDetails(r,target,hoverX,hoverY),200);
     });
     target.addEventListener('mousemove',e=>{if (hoverOwner !== target) {hoverX=e.clientX;hoverY=e.clientY;}});
@@ -2048,7 +2058,7 @@ function loadHKHolidays() {
     const heading=el('div',null,'wyForecastHeading');heading.append(el('span','九天天氣預報'));
     const update=forecastData?.updated.replace('T',' ').replace(/\+08:00$/,'');
     heading.append(el('small',forecastFailed?'更新失敗'+(update?' · 上次資料：'+update:''):update?'香港天文台 · '+update:'香港天文台','wyForecastMeta'));
-    if(status) heading.append(status);
+
     const grid=el('div',null,'wyForecastDays');
     for (const day of forecastData?.days || []) {
       const card=el('div',null,'wyForecastDay');
@@ -2490,12 +2500,13 @@ function updateDateLabel() {
 
           const hasPending = active.some(b => stateOf(b.row) === 'PENDING');
           const hasPaid = active.some(b => stateOf(b.row) === 'PAID');
-          if (hasPending && hasPaid) {
+          const fpsCount = active.filter(({row}) => stateOf(row) === 'PAID' && fpsOf(row)).length;
+          if ((hasPending && hasPaid) || (fpsCount && fpsCount < active.length)) {
             td.className = 'wyMixedCell';
           } else if (hasPending) {
             td.className = 'wyPendingCell';
           } else if (hasPaid) {
-            td.className = 'wySettledCell';
+            td.className = fpsCount ? 'wySettledCell wyFPSCell' : 'wySettledCell';
           }
         }
 
@@ -2542,6 +2553,7 @@ function updateDateLabel() {
           btn.append(el('small', facilityIconLabel(g.columns[j], r), 'wySport'));
 
           const paidByFPS = stateOf(r) === 'PAID' && fpsOf(r);
+          if (paidByFPS) btn.classList.add('wyFPS');
           btn.append(
             el('small', (r.TimeFrom || '') + '–' + (r.TimeTo || ''), 'wyBookingTime'),
             el('small', paidByFPS ? 'PAID by FPS' : stateOf(r),
@@ -2559,7 +2571,8 @@ if (list.some(b=>b.row._wyOutOfService)) {
 } else if (!list.length) {
   td.classList.add('wyBookable');
   td.title = '雙擊建立預訂';
-  td.ondblclick = () => openBooking(g.columns[j], i);
+  const column = g.columns[j];
+  td.ondblclick = () => openBooking(column, i);
 }
 
       }
@@ -3064,7 +3077,8 @@ if (list.some(b=>b.row._wyOutOfService)) {
     loadingCard.append(loadingSpinner, loadingLabel);
     loadingOverlay.append(loadingCard);
     sheetBody.append(dateText, warning, scroll, inactiveSection, loadingOverlay);
-    panel.append(bar, status, sheetBody);
+    bar.append(status);
+    panel.append(bar, sheetBody);
 
     // Keep the toolbar above both views, outside the native sorter's table scope.
     root.parentNode.classList.add('wyScheduleHost');
@@ -3097,6 +3111,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
     window.addEventListener('pagehide',()=>{
       cancelPreview();
       clearTimeout(originalSearchTimer);
+      clearTimeout(staleTimer);
       blockingPrefetch?.remove();
       blockingPrefetch = null;
       for(const poller of [forecastPoller,warningPoller,weatherPoller])poller.stop();
