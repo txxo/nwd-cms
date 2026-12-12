@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.93
+// @version      1.3.94
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.93: open existing bookings for review before editing and preserve receipt details.
+  /* 1.3.94: show CMS resident rates in available slots, including shared courts and BBQ sessions.
+     1.3.93: open existing bookings for review before editing and preserve receipt details.
      1.3.92: keep sticky timetable headers and the clock line below native booking dialogs.
      1.3.91: distinguish FPS payments and show schedule freshness beside controls.
      1.3.90: compact booking details and expandable cancellation history.
@@ -180,7 +181,12 @@
 #wyDailySheet .wySettled .wyPayment {background:var(--wy-paid);color:#24572d;}
 #wyDailySheet .wySport {font-weight:bold;}
 #wyDailySheet .wyFPSPayment {white-space:nowrap!important;}
-#wyDailySheet td.wyBookable {cursor:pointer;}
+#wyDailySheet td.wyBookable {cursor:pointer;position:relative}
+#wyDailySheet td.wyBookable[data-wy-price]::after {
+  content:attr(data-wy-price);position:absolute;top:3px;right:5px;pointer-events:none;
+  font:500 11px/1.25 var(--wy-font);font-variant-numeric:tabular-nums;color:#587267;white-space:nowrap;
+}
+#wyDailySheet td.wyBookable[data-wy-price]:hover::after {color:#153f35;font-weight:700}
 #wyDailySheet td.wyBookable:hover {background:var(--wy-hover);}
 #wyDailySheet .wyInactive {margin-top:18px;}
 #wyDailySheet .wyInactive tr {height:auto;}
@@ -1982,7 +1988,68 @@ function isFixedGrey(rowIndex, columnId) {
   return false;
 }
 
-    let hkHolidays = new Map();
+  // Rates belong to a facility, not to a booking. Cache only in this page and
+  // never let optional price lookups delay the schedule or native booking form.
+  let priceCache;
+  async function fetchPrices(who, signal) {
+    const query = async (method, fields) => C.rows(await invoke(method,
+      {...fields,strCurrentUser:who.user},signal,'/CMS/services/FacilityServices.asmx/'),method);
+    const facilities = await query('GetFacilityByCriteria',{
+      strSearch:'',strStatus:null,strFacilityID:'',strAllowBooking:'',strEstate:who.estate
+    });
+    const active = facilities.filter(f => f.Status === 'A' && f.IsAllowBooking === true &&
+      String(f.EstateID) === who.estate && f.FacilityID && C.priceColumns(f.NameEng).length);
+    let incomplete = false;
+    const groups = await C.mapLimit(active,2,async f => {
+      const strFacilityID = String(f.FacilityID);
+      try {
+        const amounts = await query('GetFacilityAllAmount',{
+          strFacilityID,strDay:'',strIsHoliday:'',strEstate:who.estate
+        });
+        const times = await query('GetFacilityTime',{strFacilityID,strFacilityTimeID:'',strSearch:''});
+        return C.priceRules(f,amounts,times);
+      } catch (error) {
+        if (signal.aborted) throw error;
+        incomplete = true;
+        return [];
+      }
+    },signal);
+    return {rules:groups.flat(),incomplete};
+  }
+  function paintPrices() {
+    if (!shownDate || !table || !priceCache) return;
+    const holiday = hkHolidayYears.has(shownDate.slice(0,4)) ? hkHolidays.has(shownDate) : null;
+    for (const cell of table.querySelectorAll('td.wyBookable')) {
+      const start = (8 + cell.parentElement.sectionRowIndex) * 60;
+      const label = C.slotPrice(priceCache.rules,cell.dataset.wyColumnId,shownDate,start,holiday);
+      if (label === (cell.dataset.wyPrice || '')) continue;
+      if (label) cell.dataset.wyPrice = label;
+      else delete cell.dataset.wyPrice;
+      cell.title = label ? '住戶收費（港幣）' + label + ' · 雙擊建立預訂' : '雙擊建立預訂';
+    }
+  }
+  function updatePrices() {
+    if (!root || !scheduleReady) return;
+    const who = identity(), key = JSON.stringify(who);
+    if (priceCache?.key !== key || priceCache.expires <= Date.now()) {
+      priceCache?.controller.abort();
+      const controller = new AbortController();
+      const cache = priceCache = {key,controller,rules:[],expires:Infinity};
+      const timeout = setTimeout(() => controller.abort(),30000);
+      fetchPrices(who,controller.signal).then(({rules,incomplete}) => {
+        if (cache !== priceCache) return;
+        if (JSON.stringify(identity()) !== key) { cache.expires = 0; return; }
+        cache.rules = rules;
+        cache.expires = Date.now() + (incomplete || !rules.length ? 60000 : 900000);
+        paintPrices();
+      }).catch(() => {
+        cache.expires = Date.now() + 60000;
+      }).finally(() => clearTimeout(timeout));
+    }
+    paintPrices();
+  }
+
+let hkHolidays = new Map();
 let hkHolidayYears = new Set();
 let hkHolidayState = 'idle';
 
@@ -2057,6 +2124,7 @@ function loadHKHolidays() {
         hkHolidays = holidays;
         hkHolidayYears = years;
         hkHolidayState = 'ready';
+        paintPrices();
 
         if (shownDate) updateDateLabel();
       } catch {
@@ -2651,6 +2719,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
     }
 
     updateScheduleClock();
+    updatePrices();
     const extras = g.columns.filter(
       c => c.id.startsWith('extra:')
     ).length;
@@ -3181,6 +3250,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
     initForecast();
     window.addEventListener('pagehide',()=>{
       cancelPreview();
+      priceCache?.controller.abort();
       clearTimeout(originalSearchTimer);
       clearTimeout(staleTimer);
       blockingPrefetch?.remove();
@@ -3380,6 +3450,63 @@ if (list.some(b=>b.row._wyOutOfService)) {
     if (/tennis|網球/.test(s)) return 'tennis';
 
     return 'extra:' + key(r);
+  }
+
+  function priceColumns(name) {
+    if (/^game\s*room$/i.test(String(name).trim())) return ['game1','game2'];
+    const id = classify({FacilityName:name});
+    return cols.some(c => c.id === id) ? [id] : [];
+  }
+
+  function priceRules(facility, amounts, times) {
+    const columns = priceColumns(facility.NameEng);
+    const sport = /badminton/i.test(facility.NameEng) ? '羽' : /basketball/i.test(facility.NameEng) ? '籃' : '';
+    const rules = [];
+    for (const row of amounts) {
+      if (String(row.EstateID) !== String(facility.EstateID) ||
+          String(row.FacilityID) !== String(facility.FacilityID)) continue;
+      // A BBQ rate covers exactly one linked session, not each hour of it.
+      const time = times.find(t => String(t.FacilityTimeID) === String(row.FacilityTimeID) &&
+        String(t.FacilityID) === String(facility.FacilityID));
+      if (!time || !row.FacilityTimeID) continue;
+      const session = facility.SessionUnit === 'SESSION';
+      if (!session && facility.SessionUnit !== 'MINUTE') continue;
+      const duration = Number(row.SessionHour) * (session ? 60 : 1);
+      const start = minutes(time.TimeFrom), end = minutes(time.TimeTo);
+      if (start == null || end == null || !(duration > 0) || duration > end-start ||
+          (session && duration !== end-start)) continue;
+      const peak = row.IsPeakHour === true;
+      const from = peak ? minutes(row.TimeFrom) : start;
+      const to = peak ? minutes(row.TimeTo) : end;
+      const effective = day(row.EffectiveDate);
+      if (!effective || from == null || to == null || to <= from) continue;
+      const amount = /^\d+(?:\.\d{1,2})?$/.test(String(row.AmountResident)) ? Number(row.AmountResident) : null;
+      rules.push({columns,sport,effective,amount,peak,from,to,start,end,duration,session,
+        days:[row.DayHoliday,row.Day1,row.Day2,row.Day3,row.Day4,row.Day5,row.Day6,row.Day7]});
+    }
+    return rules;
+  }
+
+  function slotPrice(rules, column, date, start, holiday) {
+    if (!rules.length) return '';
+    const weekday = new Date(date + 'T00:00:00Z').getUTCDay() || 7;
+    const matches = rules.filter(r => r.columns.includes(column) && r.effective <= date &&
+      start >= r.start && start + r.duration <= r.end && start >= r.from && start < r.to &&
+      (r.session ? start === r.start : r.duration <= 60));
+    function rate(sport, dayIndex) {
+      const options = matches.filter(r => r.sport === sport && r.days[dayIndex] === true);
+      options.sort((a,b) => b.effective.localeCompare(a.effective) || Number(b.peak)-Number(a.peak));
+      const best = options[0];
+      if (!best || best.amount == null || options.some(r => r.effective === best.effective &&
+          r.peak === best.peak && r.amount !== best.amount)) return '';
+      return sport + '$' + (Number.isInteger(best.amount) ? best.amount : best.amount.toFixed(2));
+    }
+    const sports = column === 'ball' ? ['羽','籃'] : [''];
+    return sports.map(sport => {
+      const label = rate(sport,holiday ? 0 : weekday);
+      // When the holiday calendar is unavailable, quote only unambiguous prices.
+      return holiday == null && label !== rate(sport,0) ? '' : label;
+    }).filter(Boolean).join('  ');
   }
 
   function unit(r) {
@@ -3646,6 +3773,6 @@ if (list.some(b=>b.row._wyOutOfService)) {
 
   return {
     venueName, blockRuleReady, blockRows, cols, valid, day, dmy, minutes, cancelled, overdue, key,
-    classify, unit, unwrap, rows, grid, collect, mapLimit
+    classify, unit, unwrap, rows, grid, collect, mapLimit, priceColumns, priceRules, slotPrice
   };
 })());
