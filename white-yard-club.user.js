@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.88
+// @version      1.3.89
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.88: reuse schedule cells, coalesce background work and cache hover measurements.
+  /* 1.3.89: pin timetable axes and track Hong Kong local time.
+     1.3.88: reuse schedule cells, coalesce background work and cache hover measurements.
      1.3.87: show payment details for Settled and a Reason for Cancelled in the booking editor.
      1.3.86: show Remarks and locked staff details for Overdue / Cancelled bookings.
      1.3.85: keep the latest two timestamped staff entries in booking Remarks and the tooltip.
@@ -121,17 +122,17 @@
 .search-page-master.wyOriginalHidden {display:none!important;}
 #wyDailySheet .wyCalendarInput {width:128px;border:1px solid var(--wy-border);border-radius:4px;padding:6px;font:inherit;text-align:center;cursor:pointer;}
 #ui-datepicker-div {z-index:2147483640!important;}
-#wyDailySheet .wyGridLocator {position:fixed;z-index:2147483500;pointer-events:none;overflow:hidden;}
-#wyDailySheet .wyLocatorRow {position:absolute;border:2px solid #2D6A8F;box-sizing:border-box;}
-#wyDailySheet .wyLocatorRow {border-right:0;}
-#wyDailySheet td.wyBookable.wyHoveredCell {background:#ffeb80!important;}
-#wyDailySheet .wyLocatorCell {position:absolute;border:2px solid #2D6A8F;box-sizing:border-box;}
-@media print {
-#wyDailySheet td.wyHoveredCell {background:revert!important;}
+#wyDailySheet .wyNowLine {position:absolute;height:2px;background:#cf3940;pointer-events:none;z-index:1}
+@media screen {
+  #wyDailySheet .wyScheduleScroll {position:relative;overflow:auto;max-height:max(300px,calc(100vh - 132px))}
+  #wyDailySheet .wyScheduleScroll th {position:sticky;top:0;z-index:3;box-shadow:0 1px var(--wy-ink)}
+  #wyDailySheet .wyScheduleScroll td.wyTime {position:sticky;left:0;z-index:2}
+  #wyDailySheet .wyScheduleScroll th:first-child {left:0;z-index:4}
+  #wyDailySheet td.wyBookable.wyPast {background:#f3f5f4}
+  #wyDailySheet .wyScheduleScroll :is(th,td.wyTime).wyAxis {background:#cce5de;color:#123f36}
+  #wyDailySheet td.wyHoveredCell {outline:2px solid #2D6A8F;outline-offset:-2px}
 }
-@media print {
-#wyDailySheet .wyGridLocator {display:none!important;}
-}
+@media print {#wyDailySheet .wyNowLine {display:none}}
 #wyDailySheet .wyFixedGrey {background: #d9d9d9 !important;}
 #wyDailySheet .wyBlockedCell {background:#d9d9d9 !important;cursor:default;position:relative;}
 /* Keep rowspan content out of intrinsic row sizing. The cell retains its
@@ -1605,40 +1606,47 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     const get=k=>parts.find(p=>p.type===k).value;
     return get('day')+'-'+get('month')+'-'+get('year')+' '+get('hour')+':'+get('minute')+':'+get('second');
   }
-  let gridLocator, hoveredGridCell;
-  function hideGridLocator() { gridLocator?.remove(); gridLocator = null; hoveredGridCell?.classList.remove('wyHoveredCell'); hoveredGridCell = null; }
-  function installGridLocator() {
-    // Overlays never alter table borders, row heights, payment colours or clicks.
-    table.addEventListener('mousemove', e => {
-      const cell = e.target.closest('td[data-wy-column]');
-      if (!cell || !table.contains(cell) || !cell.classList.contains('wyBookable')) { hideGridLocator(); return; }
-      // Scroll, resize and table rebuilds already invalidate the current outline.
-      if (cell === hoveredGridCell) return;
-      const col = cell.getBoundingClientRect();
-      const wholeBBQ = ['bbq1', 'bbq2'].includes(cell.dataset.wyColumnId) && cell.rowSpan > 1;
-      const band = wholeBBQ ? col : cell.parentElement.getBoundingClientRect();
+  let nowLine, clockTimer, hoveredGridCell;
+  const axes = [];
+  function updateScheduleClock(now = new Date()) {
+    const rows = table.tBodies[0]?.rows;
+    if (!rows?.length || !mode) return;
+    const t = Object.fromEntries(bookingEntryClock.formatToParts(now).map(p => [p.type,p.value]));
+    const today = [t.year,t.month.padStart(2,'0'),t.day.padStart(2,'0')].join('-');
+    const elapsed = today === shownDate ? Number(t.hour) - 8 + Number(t.minute)/60 : -1;
+    nowLine.hidden = elapsed < 0 || elapsed >= rows.length;
+    if (!nowLine.hidden) {
+      const row = rows[Math.floor(elapsed)].getBoundingClientRect();
       const bounds = table.getBoundingClientRect();
-      const scroll = table.closest('.wyScroll').getBoundingClientRect();
-      const left = Math.max(bounds.left, scroll.left, 0);
-      const top = Math.max(bounds.top, scroll.top, 0);
-      const right = Math.min(bounds.right, scroll.right, window.innerWidth);
-      const bottom = Math.min(bounds.bottom, scroll.bottom, window.innerHeight);
-      if (right <= left || bottom <= top) { hideGridLocator(); return; }
-      if (!gridLocator) {
-        gridLocator = el('div', null, 'wyGridLocator');
-        gridLocator.append(el('div', null, 'wyLocatorRow'), el('div', null, 'wyLocatorCell'));
-        panel.append(gridLocator);
-      }
-      Object.assign(gridLocator.style, {left:left+'px',top:top+'px',width:(right-left)+'px',height:(bottom-top)+'px'});
-      if (hoveredGridCell !== cell) {
-        hoveredGridCell?.classList.remove('wyHoveredCell');
-        hoveredGridCell = cell;
-        cell.classList.add('wyHoveredCell');
-      }
-      const [horizontal, outline] = gridLocator.children;
-      Object.assign(outline.style, {left:(col.left-left)+'px',top:(col.top-top)+'px',width:col.width+'px',height:col.height+'px'});
-      Object.assign(horizontal.style, {left:(bounds.left-left)+'px',top:(band.top-top)+'px',width:Math.max(0, col.right-bounds.left)+'px',height:band.height+'px'});
-
+      nowLine.style.top = (row.top - bounds.top + row.height * (elapsed % 1)) + 'px';
+      nowLine.style.width = bounds.width + 'px';
+    }
+    for (const cell of table.querySelectorAll('td.wyBookable')) {
+      cell.classList.toggle('wyPast',cell.parentElement.sectionRowIndex + cell.rowSpan <= elapsed);
+    }
+  }
+  function tickScheduleClock() {
+    clearTimeout(clockTimer);
+    if (document.hidden) return;
+    updateScheduleClock();
+    clockTimer = setTimeout(tickScheduleClock,60000 - Date.now()%60000);
+  }
+  function hideGridLocator() {
+    hoveredGridCell?.classList.remove('wyHoveredCell');
+    hoveredGridCell = null;
+    for (const axis of axes.splice(0)) axis.classList.remove('wyAxis');
+  }
+  function installGridLocator() {
+    table.addEventListener('mouseover', e => {
+      const cell = e.target.closest('td.wyBookable');
+      if (cell === hoveredGridCell) return;
+      hideGridLocator();
+      if (!cell) return;
+      hoveredGridCell = cell;
+      cell.classList.add('wyHoveredCell');
+      axes.push(table.tHead.rows[0].cells[Number(cell.dataset.wyIndex)+1]);
+      for (let i=0;i<cell.rowSpan;i++) axes.push(table.tBodies[0].rows[cell.parentElement.sectionRowIndex+i].cells[0]);
+      for (const axis of axes) axis.classList.add('wyAxis');
     });
     table.addEventListener('mouseleave', hideGridLocator);
     table.addEventListener('click', hideGridLocator);
@@ -2420,6 +2428,7 @@ function updateDateLabel() {
         const key = JSON.stringify([j, span, list.map(b => [b.row, !b.row._wyOutOfService && fpsOf(b.row)])]);
         if (previous && cellKeys.get(previous) === key) continue;
         const td = el('td');
+        td.dataset.wyIndex = j;
         cellKeys.set(td,key);
         if (previous) previous.replaceWith(td);
         else tr.append(td);
@@ -2506,6 +2515,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
       while (tr.cells.length > cellIndex) tr.deleteCell(-1);
     }
 
+    updateScheduleClock();
     const extras = g.columns.filter(
       c => c.id.startsWith('extra:')
     ).length;
@@ -2557,6 +2567,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
     }
 
     panel.querySelector('.wySheetBody').hidden = !mode;
+    updateScheduleClock();
     modeButton.textContent = mode ? '查看原列表' : '查看每日時間表';
   }
 
@@ -2973,7 +2984,20 @@ if (list.some(b=>b.row._wyOutOfService)) {
     const scroll = el('div', null, 'wyScroll');
     table = el('table');
     installGridLocator();
-    scroll.append(table);
+    scroll.classList.add('wyScheduleScroll');
+    nowLine = el('div',null,'wyNowLine');
+    nowLine.hidden = true;
+    scroll.append(table,nowLine);
+    const layoutObserver = new ResizeObserver(() => updateScheduleClock());
+    layoutObserver.observe(table);
+    document.addEventListener('visibilitychange',tickScheduleClock);
+    tickScheduleClock();
+    window.addEventListener('pagehide', e => {
+      if (e.persisted) return;
+      clearTimeout(clockTimer);
+      layoutObserver.disconnect();
+      document.removeEventListener('visibilitychange',tickScheduleClock);
+    });
 
     const sheetBody = el('div', null, 'wySheetBody');
     inactiveSection = el('div', null, 'wyInactive');
