@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.87
+// @version      1.3.88
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.87: show payment details for Settled and a Reason for Cancelled in the booking editor.
+  /* 1.3.88: reuse schedule cells, coalesce background work and cache hover measurements.
+     1.3.87: show payment details for Settled and a Reason for Cancelled in the booking editor.
      1.3.86: show Remarks and locked staff details for Overdue / Cancelled bookings.
      1.3.85: keep the latest two timestamped staff entries in booking Remarks and the tooltip.
      1.3.84: keep Staff Name editable when the CMS locks its native booking fields.
@@ -988,6 +989,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
   const observer=new MutationObserver(records=>{
     for(const controller of controllers)if(controller.detached?.()){controller.stop();controllers.delete(controller);}
     for (const record of records) {
+      if (panel?.contains(record.target) || record.target.closest?.('#wyNineDayForecast')) continue;
       const owner = record.target.closest?.(editorSelector);
       if (owner) attach(owner);
       for (const node of record.addedNodes) {
@@ -1146,7 +1148,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     return groups.flat();
   }
 
-  let syncingDates = false, dateSyncTimer;
+  let syncingDates = false, dateSyncTimer, originalSearchTimer;
   function originalDateInputs() {
     return [root.querySelector('input[name="strDateFrom"]'), root.querySelector('input[name="strDateTo"]')];
   }
@@ -1164,8 +1166,11 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
         if (field.classList.contains('hasDatepicker') && jq?.fn?.datepicker) jq(field).datepicker('setDate',text);
         field.value=text;
       }
-      // The original search button refreshes the original list using its own filters.
-      root.querySelector('.btnSearch')?.click();
+      // Skip intermediate days when moving rapidly through the schedule.
+      clearTimeout(originalSearchTimer);
+      const search = () => root.querySelector('.btnSearch')?.click();
+      if (mode && !forceSearch) originalSearchTimer = setTimeout(search, 180);
+      else search();
     } finally { syncingDates=false; }
   }
   function queueOriginalDateSync() {
@@ -1203,6 +1208,41 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     if (from && to && C.valid(day) && day===C.day(to.value.trim())) dateInput.value=day;
   }
 
+  function bookingQuery(who, selected) {
+    return {
+      strFacilityID:null, strBlock:null, strFloor:null, strFlat:null, strStatus:null, strSearch:'',
+      strDateFrom:C.dmy(selected), strDateTo:C.dmy(selected), strFacilityBookingID:'',
+      strEstate:who.estate, strCurrentUser:who.user
+    };
+  }
+
+  let countPreview;
+  function cancelPreview() {
+    countPreview?.controller.abort();
+    countPreview = null;
+  }
+  function previewCount(selected) {
+    if (!scheduleReady || busy || bookingSave || !C.valid(selected)) return;
+    const query = {...bookingQuery(identity(), selected), strFacilityID:''};
+    cancelPreview();
+    const controller = new AbortController();
+    const request = invoke('GetFacliltyBookingTotalNumber', query, controller.signal).catch(() => null);
+    countPreview = {query, controller, request, expires:Date.now() + 2000};
+  }
+  async function bookingCount(query, signal) {
+    const preview = countPreview;
+    if (preview && query.strStatus === null && preview.expires > Date.now() &&
+        JSON.stringify(query) === JSON.stringify(preview.query)) {
+      countPreview = null;
+      signal.addEventListener('abort', () => preview.controller.abort(), {once:true});
+      const result = await preview.request;
+      signal.throwIfAborted();
+      // Recheck page boundaries where a new row would otherwise go unseen.
+      if (Number(result?.d) % 100 > 0) return result;
+    }
+    return invoke('GetFacliltyBookingTotalNumber', query, signal);
+  }
+
   async function load(options = {}) {
     // Do not fetch an intermediate Pending state while native creation/settlement is running.
     if (bookingSave && !options?.afterBookingSave) return;
@@ -1229,19 +1269,8 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       if (!options?.preserveRange) syncOriginalDates(selected, !!options?.searchOriginal);
       const who = identity();
 
-      const base = {
-        strFacilityID: null,
-        strBlock: null,
-        strFloor: null,
-        strFlat: null,
-        strStatus: null,
-        strSearch: '',
-        strDateFrom: C.dmy(selected),
-        strDateTo: C.dmy(selected),
-        strFacilityBookingID: '',
-        strEstate: who.estate,
-        strCurrentUser: who.user
-      };
+      const base = bookingQuery(who, selected);
+      if (!options.usePreview) cancelPreview();
 
       const merged = new Map();
       // Two top-level jobs; blocking details use at most two workers. The entire
@@ -1263,11 +1292,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
               },
               signal
             ),
-            () => invoke(
-              'GetFacliltyBookingTotalNumber',
-              { ...query, strFacilityID: '' },
-              signal
-            ),
+            () => bookingCount({...query, strFacilityID:''}, signal),
             (n, total) => {
               if (run === serial) {
                 say(
@@ -1361,6 +1386,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
   let successHooksReady = false;
   function beginBookingSave(editor) {
     if (bookingSave || editor.querySelector('[name="strFacilityBookingID"]')?.value) return;
+    cancelPreview();
     clearTimeout(successRefreshTimer);
     const controls = Array.from(panel.querySelectorAll('.wyBar button, .wyBar input'));
     const state = {editor, phase:'saving', ready:scheduleReady,
@@ -1619,15 +1645,27 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     window.addEventListener('scroll', hideGridLocator, true);
     window.addEventListener('resize', hideGridLocator);
   }
-  let hoverDetails, hoverTimer, hoverOwner;
+  let hoverDetails, hoverTimer, hoverOwner, hoverFrame, hoverSize, hoverX, hoverY;
   function hideHoverDetails() {
-    clearTimeout(hoverTimer);hoverOwner?.removeAttribute('aria-describedby');hoverOwner=null;hoverDetails?.remove();hoverDetails=null;
+    clearTimeout(hoverTimer);
+    cancelAnimationFrame(hoverFrame);
+    hoverFrame = hoverSize = null;
+    hoverOwner?.removeAttribute('aria-describedby');
+    hoverOwner = null;
+    hoverDetails?.remove();
+    hoverDetails = null;
   }
   function positionHoverDetails(x,y) {
-    if (!hoverDetails) return;
-    const rect=hoverDetails.getBoundingClientRect();
-    hoverDetails.style.left=Math.max(12,Math.min(x+16,window.innerWidth-rect.width-12))+'px';
-    hoverDetails.style.top=Math.max(12,Math.min(y+16,window.innerHeight-rect.height-12))+'px';
+    hoverX = x;
+    hoverY = y;
+    if (!hoverDetails || hoverFrame) return;
+    hoverFrame = requestAnimationFrame(() => {
+      hoverFrame = null;
+      hoverSize ??= hoverDetails.getBoundingClientRect();
+      const left = hoverX + 16 + hoverSize.width <= innerWidth - 12 ? hoverX + 16 : hoverX - hoverSize.width - 16;
+      hoverDetails.style.left = Math.max(12,left) + 'px';
+      hoverDetails.style.top = Math.max(12,Math.min(hoverY+16,innerHeight-hoverSize.height-12)) + 'px';
+    });
   }
   function bookingFee(r) {
     const raw = r.Fee;
@@ -1658,11 +1696,15 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     panel.append(hoverDetails);positionHoverDetails(x,y);
   }
   function attachHoverDetails(target,r) {
-    target.addEventListener('mouseenter',e=>{hideHoverDetails();hoverTimer=setTimeout(()=>showHoverDetails(r,target,e.clientX,e.clientY),200)});
+    target.addEventListener('mouseenter', e => {
+      hideHoverDetails();
+      positionHoverDetails(e.clientX,e.clientY);
+      hoverTimer = setTimeout(() => showHoverDetails(r,target,hoverX,hoverY),200);
+    });
     target.addEventListener('mousemove',e=>positionHoverDetails(e.clientX,e.clientY));
     target.addEventListener('mouseleave',hideHoverDetails);
-    target.addEventListener('focus',()=>{const rect=target.getBoundingClientRect();showHoverDetails(r,target,rect.left,rect.bottom)});
-    target.addEventListener('blur',hideHoverDetails);target.addEventListener('click',hideHoverDetails);
+    target.addEventListener('focusin',()=>{const rect=target.getBoundingClientRect();showHoverDetails(r,target,rect.left,rect.bottom)});
+    target.addEventListener('focusout',hideHoverDetails);target.addEventListener('click',hideHoverDetails);
   }
 
   function openRecord(r, options) {
@@ -2267,9 +2309,14 @@ function updateDateLabel() {
     // Do not infer a cancellation reason when the native record has none.
     return C.cancelled(r) ? 'CANCELLED' : 'OVERDUE';
   }
+  let inactiveKey, gridKey;
+  const cellKeys = new WeakMap();
   function renderInactive() {
-    inactiveSection.replaceChildren();
     const records=data.filter(r=>C.day(r.Date)===shownDate && isInactiveBooking(r));
+    const key = JSON.stringify(records.map(r => [r, inactiveStatus(r)]));
+    if (key === inactiveKey) return;
+    inactiveKey = key;
+    inactiveSection.replaceChildren();
     inactiveSection.hidden=!records.length;
     if(!records.length)return;
     inactiveSection.append(el('div','當日 Overdue / Cancelled 記錄（'+records.length+' 筆）','wyInactiveTitle'));
@@ -2321,8 +2368,10 @@ function updateDateLabel() {
   updateDateLabel();
 
   hideGridLocator();
-  table.replaceChildren();
-
+  const nextGridKey = JSON.stringify([shownDate,g.columns]);
+  if (gridKey !== nextGridKey) {
+    gridKey = nextGridKey;
+    table.replaceChildren();
     const head = el('thead');
     const hr = el('tr');
     hr.append(el('th', '時間'));
@@ -2334,9 +2383,9 @@ function updateDateLabel() {
     }
 
     head.append(hr);
-    table.append(head);
-
-    const body = el('tbody');
+    table.append(head, el('tbody'));
+  }
+    const body = table.tBodies[0];
     const covered = new Set();
 
     const clock = n =>
@@ -2344,24 +2393,14 @@ function updateDateLabel() {
       String(n % 60).padStart(2, '0');
 
     for (let i = 0; i < 14; i++) {
-      const tr = el('tr');
-      // Continued reservations still occupy an hour; service blocks alone do
-      // not force otherwise empty rows to the 60px reservation height.
-      if (g.matrix[i].every(list => list.every(b => b.row._wyOutOfService))) {
-        tr.classList.add('wyEmptyRow');
-      }
-
-      tr.append(el(
-        'td',
-        clock(480 + i * 60) + ' – ' + clock(540 + i * 60),
-        'wyTime'
-      ));
-
+      const tr = body.rows[i] || body.insertRow();
+      tr.classList.toggle('wyEmptyRow', g.matrix[i].every(list => list.every(b => b.row._wyOutOfService)));
+      if (!tr.cells.length) tr.append(el('td', clock(480 + i * 60) + ' – ' + clock(540 + i * 60), 'wyTime'));
+      let cellIndex = 1;
       for (let j = 0; j < g.columns.length; j++) {
         if (covered.has(i + ':' + j)) continue;
 
         const list = g.matrix[i][j];
-        const td = el('td');
         let span = 1;
 
         const bbqSession = ['bbq1','bbq2'].includes(g.columns[j].id) && [2,6,10].includes(i);
@@ -2376,6 +2415,15 @@ function updateDateLabel() {
             span++;
           }
 
+        }
+        const previous = tr.cells[cellIndex++];
+        const key = JSON.stringify([j, span, list.map(b => [b.row, !b.row._wyOutOfService && fpsOf(b.row)])]);
+        if (previous && cellKeys.get(previous) === key) continue;
+        const td = el('td');
+        cellKeys.set(td,key);
+        if (previous) previous.replaceWith(td);
+        else tr.append(td);
+        if (list.length || bbqSession) {
           td.rowSpan = span;
 
           const active = list.filter(b => !b.row._wyOutOfService && !C.cancelled(b.row) && !C.overdue(b.row));
@@ -2441,8 +2489,7 @@ function updateDateLabel() {
           );
 
 
-          attachHoverDetails(btn, r);
-          if (list.length === 1 && !list.some(b=>b.row._wyOutOfService)) attachHoverDetails(td, r);
+          attachHoverDetails(list.length === 1 ? td : btn, r);
           cellContent.append(btn);
         }
 if (list.some(b=>b.row._wyOutOfService)) {
@@ -2455,20 +2502,23 @@ if (list.some(b=>b.row._wyOutOfService)) {
   td.ondblclick = () => openBooking(g.columns[j], i);
 }
 
-        tr.append(td);
       }
-
-      body.append(tr);
+      while (tr.cells.length > cellIndex) tr.deleteCell(-1);
     }
-
-    table.append(body);
 
     const extras = g.columns.filter(
       c => c.id.startsWith('extra:')
     ).length;
 
-    for (const booking of g.accepted.filter(b=>!b.row._wyOutOfService && !C.cancelled(b.row))) {
-      if (g.accepted.some(b=>b.row._wyOutOfService && b.col===booking.col && b.start<booking.end && b.end>booking.start)) {
+    const blocksByColumn = new Map();
+    for (const block of g.accepted) {
+      if (!block.row._wyOutOfService) continue;
+      if (!blocksByColumn.has(block.col)) blocksByColumn.set(block.col, []);
+      blocksByColumn.get(block.col).push(block);
+    }
+    for (const booking of g.accepted) {
+      if (booking.row._wyOutOfService || C.cancelled(booking.row)) continue;
+      if (blocksByColumn.get(booking.col)?.some(b => b.start < booking.end && b.end > booking.start)) {
         g.warnings.push({row:booking.row,reason:'預訂與 Out of Service 時段重疊，請核對'});
       }
     }
@@ -2869,19 +2919,29 @@ if (list.some(b=>b.row._wyOutOfService)) {
     dateInput.value = C.day(new Date().toISOString());
     const dateControl = createScheduleDatePicker();
 
-    const move = delta => {
-      const d = new Date(dateInput.value + 'T12:00:00+08:00');
-      if (!Number.isFinite(d.getTime())) return;
-
-      d.setUTCDate(d.getUTCDate() + delta);
-      dateInput.value = C.day(d.toISOString());
-      load();
-    };
+    function adjacentButton(label, delta) {
+      const adjacentDay = () => {
+        const date = new Date(dateInput.value + 'T12:00:00+08:00');
+        date.setUTCDate(date.getUTCDate() + delta);
+        return C.day(date);
+      };
+      let timer;
+      const control = button(label, () => {
+        clearTimeout(timer);
+        dateInput.value = adjacentDay();
+        load({usePreview:true});
+      });
+      control.onmouseenter = () => {
+        timer = setTimeout(() => previewCount(adjacentDay()), 160);
+      };
+      control.onmouseleave = () => clearTimeout(timer);
+      return control;
+    }
 
     bar.append(
-      button('‹ 前一天', () => move(-1)),
+      adjacentButton('‹ 前一天', -1),
       dateControl,
-      button('後一天 ›', () => move(1)),
+      adjacentButton('後一天 ›', 1),
       button('今天', () => {
         dateInput.value = C.day(new Date().toISOString());
         load();
@@ -2960,6 +3020,8 @@ if (list.some(b=>b.row._wyOutOfService)) {
     refreshWarnings();
     initForecast();
     window.addEventListener('pagehide',()=>{
+      cancelPreview();
+      clearTimeout(originalSearchTimer);
       blockingPrefetch?.remove();
       blockingPrefetch = null;
       for(const poller of [forecastPoller,warningPoller,weatherPoller])poller.stop();
@@ -3022,6 +3084,9 @@ if (list.some(b=>b.row._wyOutOfService)) {
       x.getUTCDate() === d;
   }
 
+  const hongKongDate = new Intl.DateTimeFormat('en-CA', {
+    timeZone:'Asia/Hong_Kong', year:'numeric', month:'2-digit', day:'2-digit'
+  });
   function day(v) {
     if (v == null || v === '') return '';
 
@@ -3044,12 +3109,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
 
     if (!Number.isFinite(d.getTime())) return '';
 
-    const p = new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Hong_Kong',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit'
-    }).formatToParts(d);
+    const p = hongKongDate.formatToParts(d);
 
     const get = k => p.find(x => x.type === k).value;
     return `${get('year')}-${get('month')}-${get('day')}`;
@@ -3328,15 +3388,14 @@ if (list.some(b=>b.row._wyOutOfService)) {
       }
     }
 
-    const matrix = Array.from({ length: 14 }, (_, i) =>
-      columns.map(c =>
-        accepted.filter(b =>
-          b.col === c.id &&
-          b.start < 480 + (i + 1) * 60 &&
-          b.end > 480 + i * 60
-        )
-      )
-    );
+    const matrix = Array.from({length:14}, () => columns.map(() => []));
+    const columnIndex = new Map(columns.map((column,index) => [column.id,index]));
+    for (const booking of accepted) {
+      const index = columnIndex.get(booking.col);
+      const first = Math.max(0, Math.floor((booking.start - 480) / 60));
+      const end = Math.min(14, Math.ceil((booking.end - 480) / 60));
+      for (let row = first; row < end; row++) matrix[row][index].push(booking);
+    }
 
     return { columns, accepted, warnings, matrix };
   }

@@ -77,9 +77,23 @@ function loadHarness(invoke, loadNoServices) {
     render(){paints.push(JSON.parse(JSON.stringify({date:context.shownDate,data:context.data})));},
     serial:0,controller:null,bookingSave:null,busy:false,scheduleReady:false,shownDate:'',
     data:[booking('old')],noServiceData:[],refreshButton:{disabled:false},dateInput:{value:'2026-11-07'}});
-  vm.runInContext(section('  async function load(options = {})', '\n  function paymentState'), context);
+  vm.runInContext(section('  function bookingQuery(', '\n  function paymentState'), context);
   return {context,paints,errors};
 }
+
+test('adjacent preview reuses only the matching count once and fetches current rows', async () => {
+  const calls = [];
+  const h = loadHarness(async (method, payload) => {
+    if (payload.strStatus === null) calls.push(method);
+    return {d:method.includes('TotalNumber') ? 1 : [booking(1)]};
+  }, async () => []);
+  h.context.scheduleReady = true;
+  h.context.previewCount(h.context.dateInput.value);
+  await h.context.load({usePreview:true});
+  assert.deepEqual(calls, ['GetFacliltyBookingTotalNumber', 'GetFacliltyBookingWithSelectedRow']);
+  await h.context.load();
+  assert.equal(calls.length, 4);
+});
 
 test('load merges statuses deterministically despite out-of-order responses', async () => {
   const h=loadHarness(async (method,payload) => {
