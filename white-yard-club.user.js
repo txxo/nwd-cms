@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.91
+// @version      1.3.92
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.91: distinguish FPS payments and show schedule freshness beside controls.
+  /* 1.3.92: keep sticky timetable headers and the clock line below native booking dialogs.
+     1.3.91: distinguish FPS payments and show schedule freshness beside controls.
      1.3.90: compact booking details and expandable cancellation history.
      1.3.89: pin timetable axes and track Hong Kong local time.
      1.3.88: reuse schedule cells, coalesce background work and cache hover measurements.
@@ -126,7 +127,8 @@
 #ui-datepicker-div {z-index:2147483640!important;}
 #wyDailySheet .wyNowLine {position:absolute;height:2px;background:#cf3940;pointer-events:none;z-index:1}
 @media screen {
-  #wyDailySheet .wyScheduleScroll {position:relative;overflow:auto;max-height:max(300px,calc(100vh - 132px))}
+  /* Keep the grid's z-index values local so they cannot overlap the CMS editor. */
+  #wyDailySheet .wyScheduleScroll {position:relative;isolation:isolate;overflow:auto;max-height:max(300px,calc(100vh - 132px))}
   #wyDailySheet .wyScheduleScroll th {position:sticky;top:0;z-index:3;box-shadow:0 1px var(--wy-ink)}
   #wyDailySheet .wyScheduleScroll td.wyTime {position:sticky;left:0;z-index:2}
   #wyDailySheet .wyScheduleScroll th:first-child {left:0;z-index:4}
