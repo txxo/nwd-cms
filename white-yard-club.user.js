@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.89
+// @version      1.3.90
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.89: pin timetable axes and track Hong Kong local time.
+  /* 1.3.90: compact booking details and expandable cancellation history.
+     1.3.89: pin timetable axes and track Hong Kong local time.
      1.3.88: reuse schedule cells, coalesce background work and cache hover measurements.
      1.3.87: show payment details for Settled and a Reason for Cancelled in the booking editor.
      1.3.86: show Remarks and locked staff details for Overdue / Cancelled bookings.
@@ -183,8 +184,17 @@
 #wyDailySheet .wyInactive tr {height:auto;}
 #wyDailySheet .wyInactive td {padding:8px 5px;}
 #wyDailySheet .wyInactiveTitle {font-weight:bold;margin-bottom:10px;}
-#wyDailySheet .wyHoverDetails {position:fixed;z-index:2147483601;width:350px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;pointer-events:none;background:white;color:var(--wy-text);border:1px solid var(--wy-border);border-radius:3px;padding:14px;box-shadow:0 5px 20px #0003;text-align:left;font-size:13px;}
-#wyDailySheet .wyHoverDetails p {margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;}
+#wyDailySheet .wyHoverDetails {position:fixed;z-index:2147483601;width:350px;max-width:calc(100vw - 24px);max-height:calc(100vh - 24px);overflow:auto;overscroll-behavior:contain;background:white;color:var(--wy-text);border:1px solid var(--wy-border);border-radius:3px;padding:14px;box-shadow:0 5px 20px #0003;text-align:left;font-size:13px;}
+#wyDailySheet .wyDetailHead {display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:16px;overflow-wrap:anywhere}
+#wyDailySheet .wyBadge {display:inline-block;border-radius:4px;padding:2px 7px;font-size:12px;font-weight:700;background:#e2f4e7;color:#195531}
+#wyDailySheet .wyBadge.wyAmber {background:#fff0cb;color:#714700}
+#wyDailySheet .wyBadge.wyRed {background:#fbe5e3;color:#8b302d}
+#wyDailySheet .wyBadge.wyBlue {background:#e1f1ff;color:#145689}
+#wyDailySheet .wyEntry {border-top:1px solid #dbe5df;margin-top:7px;padding-top:6px;overflow-wrap:anywhere;white-space:pre-wrap}
+#wyDailySheet .wyEntry small {display:block;color:#526660;font-size:12px}
+#wyDailySheet .wyInactiveRemark summary {cursor:pointer;color:var(--wy-accent);font-weight:600}
+#wyDailySheet .wyInactiveRemark summary span {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#485b56;font-weight:400}
+#wyDailySheet .wyHoverDetails p {margin:3px 0;white-space:pre-wrap;overflow-wrap:anywhere;}
 #wyDailySheet .wyTime {font-weight:bold;font-size:13px;background:#F3F5F2;white-space:nowrap;}
 #wyDailySheet .wySettledCell {background:var(--wy-paid);}
 #wyDailySheet .wyPendingCell {background:var(--wy-pending);}
@@ -1685,32 +1695,70 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       minimumFractionDigits:2, maximumFractionDigits:2
     }) : '未提供';
   }
+  function entryTime(entry) {
+    return entry && !entry.legacy ? entry.text.split(/\r?\n/,1)[0].slice(6) : '';
+  }
+  function appendHistory(parent, history) {
+    for (const entry of history.entries.slice().reverse()) {
+      const block = el('div',null,'wyEntry');
+      if (entryTime(entry)) block.append(el('small',entryTime(entry)));
+      block.append(el('strong','Staff Name: ' + (entry.staffName || '—')));
+      for (const [label,value] of [['Receipt No',entry.receiptNo],['Reschedule Code',entry.rescheduleCode],['Reason',entry.reason]]) {
+        if (value) block.append(el('div',label + ': ' + value));
+      }
+      parent.append(block);
+    }
+    if (history.note.trim()) parent.append(el('div',history.note.trim(),'wyEntry'));
+  }
+  function inactiveRemark(value) {
+    const cell = el('td',null,'wyInactiveRemark');
+    const history = readBookingRemarks(value), latest = history.entries.at(-1);
+    if (!latest && !history.note.trim()) { cell.textContent = '—'; return cell; }
+    const details = el('details');
+    const summary = el('summary',latest ? [latest.staffName || '—',entryTime(latest)].filter(Boolean).join(' · ') : 'Remark');
+    const preview = latest?.reason || history.note.trim();
+    if (preview) summary.append(el('span',preview));
+    details.append(summary);
+    appendHistory(details,history);
+    cell.append(details);
+    return cell;
+  }
   function showHoverDetails(r,owner,x,y) {
     hideHoverDetails();hoverOwner=owner;hoverDetails=el('div',null,'wyHoverDetails');
     hoverDetails.id='wyBookingTooltip';hoverDetails.setAttribute('role','tooltip');owner.setAttribute('aria-describedby',hoverDetails.id);
-    hoverDetails.append(el('strong',r.RefNo || '預訂詳情'));
-    const history = readBookingRemarks(r.Remarks);
-    const remarks = formatBookingRemarks(history);
-    const details = [
-      ['設施',r.FacilityName], ['場地',r.ItemVenue || r.Venue],
-      ['單位',r.BlockFloorFlat || C.unit(r)], ['住戶',r.ResidentName || r.ResidentNameSpare],
-      ['日期',C.dmy(C.day(r.Date))], ['時段',(r.TimeFrom || '')+'–'+(r.TimeTo || '')],
-      ['付款狀態',paymentState(r)], ['付款金額',bookingFee(r)], ['建立時間',createdTime(r)],
-      ['Last Update',r.ModifiedBy ?? r.LastUpdate ?? r.LastUpdatedBy ?? originalLastUpdate(r)],
-      ['Staff Name',history.entries.at(-1)?.staffName || '—'],
-      ['備註',history.entries.length ? '\n' + remarks : remarks || '—']
+    const head = el('div',null,'wyDetailHead'), state = paymentState(r);
+    const fps = state === 'PAID' && hasFPS(r);
+    head.append(el('strong',r.BlockFloorFlat || C.unit(r)),
+      el('span',fps ? 'PAID by FPS' : state,'wyBadge' + (fps ? ' wyBlue' : state === 'PENDING' ? ' wyAmber' : '')));
+    hoverDetails.append(head);
+    const lines = [
+      [r.FacilityName,r.ItemVenue || r.Venue],
+      [C.dmy(C.day(r.Date)),(r.TimeFrom || '')+'–'+(r.TimeTo || '')],
+      [r.ResidentName || r.ResidentNameSpare,bookingFee(r)],
+      [r.RefNo,createdTime(r)],
+      [r.ModifiedBy || r.LastUpdate || r.LastUpdatedBy || originalLastUpdate(r)]
     ];
-    for (const [label,value] of details) hoverDetails.append(el('p',label+'：'+(value ?? '—')));
+    lines.forEach((line,i) => {
+      const text = [...new Set(line.filter(Boolean))].join(' · ');
+      if (text) hoverDetails.append(el('p',(i === 4 ? 'Last Update: ' : i === 3 ? 'Ref / 建立時間: ' : '') + text));
+    });
+    appendHistory(hoverDetails,readBookingRemarks(r.Remarks));
+    hoverDetails.addEventListener('mouseenter',()=>clearTimeout(hoverTimer));
+    hoverDetails.addEventListener('mouseleave',hideHoverDetails);
     panel.append(hoverDetails);positionHoverDetails(x,y);
   }
   function attachHoverDetails(target,r) {
     target.addEventListener('mouseenter', e => {
-      hideHoverDetails();
+      clearTimeout(hoverTimer);
+      if (hoverOwner === target) return;
       positionHoverDetails(e.clientX,e.clientY);
       hoverTimer = setTimeout(() => showHoverDetails(r,target,hoverX,hoverY),200);
     });
-    target.addEventListener('mousemove',e=>positionHoverDetails(e.clientX,e.clientY));
-    target.addEventListener('mouseleave',hideHoverDetails);
+    target.addEventListener('mousemove',e=>{if (hoverOwner !== target) {hoverX=e.clientX;hoverY=e.clientY;}});
+    target.addEventListener('mouseleave',()=>{
+      clearTimeout(hoverTimer);
+      hoverTimer = setTimeout(hideHoverDetails,180);
+    });
     target.addEventListener('focusin',()=>{const rect=target.getBoundingClientRect();showHoverDetails(r,target,rect.left,rect.bottom)});
     target.addEventListener('focusout',hideHoverDetails);target.addEventListener('click',hideHoverDetails);
   }
@@ -2337,8 +2385,11 @@ function updateDateLabel() {
       const row=el('tr'),ref=el('td');
       ref.append(button(r.RefNo||String(r.FacilityBookingID),()=>openRecord(r),'wyInactiveRecord'));
       row.append(ref);
-      for(const text of [inactiveFacilityLabel(r),C.unit(r),(r.TimeFrom||'')+'–'+(r.TimeTo||''),inactiveStatus(r)])row.append(el('td',text));
-      row.append(el('td',formatBookingRemarks(readBookingRemarks(r.Remarks)) || '—','wyInactiveRemark'));
+      for(const text of [inactiveFacilityLabel(r),C.unit(r),(r.TimeFrom||'')+'–'+(r.TimeTo||'')])row.append(el('td',text));
+      const state = inactiveStatus(r), stateCell = el('td');
+      const overdue = state.startsWith('超過') || state === 'OVERDUE';
+      stateCell.append(el('span',state,'wyBadge ' + (overdue ? 'wyAmber' : 'wyRed')));
+      row.append(stateCell,inactiveRemark(r.Remarks));
       body.append(row);
     }
     listTable.append(body);
@@ -3032,7 +3083,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
       e.style.display = 'none';
     }
 
-    window.addEventListener('scroll', hideHoverDetails, true);
+    window.addEventListener('scroll', e => { if (e.target !== hoverDetails) hideHoverDetails(); }, true);
     window.addEventListener('resize', hideHoverDetails);
     document.addEventListener('keydown', e => { if (e.key === 'Escape') hideHoverDetails(); });
     installMenuDefaults();
