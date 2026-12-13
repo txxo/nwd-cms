@@ -127,7 +127,7 @@
 .search-page-master.wyOriginalHidden {display:none!important;}
 #wyDailySheet .wyCalendarInput {width:128px;border:1px solid var(--wy-border);border-radius:4px;padding:6px;font:inherit;text-align:center;cursor:pointer;}
 #ui-datepicker-div {z-index:2147483640!important;}
-#wyDailySheet .wyNowLine {position:absolute;height:2px;background:#cf3940;pointer-events:none;z-index:1}
+#wyDailySheet .wyNowLine {position:absolute;height:2px;background:#cf3940;opacity:0.5;pointer-events:none;z-index:1}
 @media screen {
   /* Keep the grid's z-index values local so they cannot overlap the CMS editor. */
   #wyDailySheet .wyScheduleScroll {position:relative;isolation:isolate;overflow:auto;max-height:max(300px,calc(100vh - 132px))}
