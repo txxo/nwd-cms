@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.95
+// @version      1.3.96
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,9 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.94: show CMS resident rates in available slots, including shared courts and BBQ sessions.
+  /* 1.3.96: search booking history by unit or facility without changing the daily sheet.
+     1.3.95: soften the current time line.
+     1.3.94: show CMS resident rates in available slots, including shared courts and BBQ sessions.
      1.3.93: open existing bookings for review before editing and preserve receipt details.
      1.3.92: keep sticky timetable headers and the clock line below native booking dialogs.
      1.3.91: distinguish FPS payments and show schedule freshness beside controls.
@@ -52,7 +54,7 @@
   let bookingSave = null;
   let automaticConfirmButton, automaticBookingID;
   let mode = true;
-  let data = [];
+  let data = [], openedRecord;
   let noServiceData = [];
   let scheduleReady = false;
   let shownDate = '';
@@ -514,6 +516,23 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
 
 /* Toolbar */
 #wyDailySheet .wyBar {padding:6px 0 10px;border-bottom:1px solid var(--wy-border)}
+#wyDailySheet :is(.wyUnitSearch,.wyFacilitySearch) {display:inline-flex;align-items:center;height:34px;box-sizing:border-box;background:white;border:1px solid #b7c2bd;border-radius:4px;color:var(--wy-accent);font:600 13px var(--wy-font)}
+#wyDailySheet .wyUnitSearch:focus-within {outline:2px solid var(--wy-accent)}
+#wyDailySheet .wyUnitSearch input {width:100px;border:none;outline:none;padding:0 0 0 9px;font:inherit;color:inherit;background:transparent}
+#wyDailySheet .wyUnitSearch input::placeholder {color:inherit}
+#wyDailySheet .wyUnitSearch button {border:none;border-left:1px solid var(--wy-border);padding:0 8px;height:100%;min-height:0}
+#wyDailySheet .wyFacilitySearch {padding:0 5px;width:125px;cursor:pointer}
+#wyDailySheet .wySearchDialog {position:fixed;inset:0;margin:auto;width:min(1080px,94vw);max-height:90vh;border:none;border-radius:7px;padding:0;background:#fff;color:var(--wy-text);font:13px var(--wy-font);box-shadow:var(--wy-shadow)}
+#wyDailySheet .wySearchDialog::backdrop {background:#14282270}
+#wyDailySheet .wyLookupTop,#wyDailySheet .wyLookupDates {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:12px 16px}
+#wyDailySheet .wyLookupTop {background:var(--wy-accent);color:white;justify-content:space-between;font-size:17px}
+#wyDailySheet .wyLookupSummary {padding:0 16px 12px;color:var(--wy-accent);font-weight:600}
+#wyDailySheet .wyLookupList {max-height:56vh;overflow:auto;overscroll-behavior:contain}
+#wyDailySheet .wyLookupList table {min-width:910px;table-layout:auto}
+#wyDailySheet .wyLookupList th {position:sticky;top:0;z-index:1;background:var(--wy-soft);height:36px}
+#wyDailySheet .wyLookupList td {padding:6px;white-space:nowrap;word-break:normal}
+#wyDailySheet .wyLookupList td:last-child {white-space:normal;max-width:260px;text-align:left;overflow-wrap:anywhere}
+#wyDailySheet .wyLookupList tbody tr:hover {background:var(--wy-hover)}
 #wyDailySheet button {border-color:#B7C2BD;font-weight:500}
 #wyDailySheet button:hover {border-color:var(--wy-accent)}
 #wyDailySheet button.wyPrimary {border-color:var(--wy-accent)}
@@ -862,7 +881,8 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       if (bookingFields.parentElement !== items || (remarksRow && bookingFields.nextElementSibling !== remarksRow)) {
         items.insertBefore(bookingFields, remarksRow);
       }
-      const record = bookingID && data.find(r => String(r.FacilityBookingID) === bookingID);
+      const record = bookingID && (data.find(r => String(r.FacilityBookingID) === bookingID) ||
+        (String(openedRecord?.FacilityBookingID) === bookingID ? openedRecord : null));
       const changeTo = bookingID ? select('strStatus') : editor.querySelector('.wyAfterStatus select');
       const current = editor.querySelector('.Status .status-bg')?.textContent.trim();
       const source = record || {Status:current || (editing ? '' : changeTo?.value),StatusDesc:current};
@@ -1310,6 +1330,18 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     };
   }
 
+  function bookingJobs(base,signal,count,progress) {
+    return [null,'CAN','EXPI'].map(strStatus => () => {
+      const query = {...base,strStatus};
+      return C.collect(
+        (start,end) => invoke('GetFacliltyBookingWithSelectedRow',{
+          ...query,strStartRow:String(start),strEndRow:String(end),strOrder:'Created Date',strIsASC:'0'
+        },signal),
+        () => count({...query,strFacilityID:''}),progress
+      );
+    });
+  }
+
   let countPreview;
   function cancelPreview() {
     countPreview?.controller.abort();
@@ -1373,31 +1405,8 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       // Keep each status's pages sequential and merge in the original status order.
       const jobs = [
         () => loadNoServices(who, selected, signal),
-        ...[null, 'CAN', 'EXPI'].map(requestedStatus => async () => {
-          const query = {...base, strStatus:requestedStatus};
-          return C.collect(
-            (start, end) => invoke(
-              'GetFacliltyBookingWithSelectedRow',
-              {
-                ...query,
-                strStartRow: String(start),
-                strEndRow: String(end),
-                strOrder: 'Created Date',
-                strIsASC: '0'
-              },
-              signal
-            ),
-            () => bookingCount({...query, strFacilityID:''}, signal),
-            (n, total) => {
-              if (run === serial) {
-                say(
-                  '已讀取 ' + n + ' / ' +
-                  (total == null ? '未知' : total) + ' 筆…'
-                );
-              }
-            }
-          );
-
+        ...bookingJobs(base,signal,query => bookingCount(query,signal),(n,total) => {
+          if (run === serial) say('已讀取 ' + n + ' / ' + (total == null ? '未知' : total) + ' 筆…');
         })
       ];
       const [blocks, ...recordGroups] = await C.mapLimit(jobs, 2, job => job(), signal);
@@ -1480,7 +1489,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
     if (bookingSave || editor.querySelector('[name="strFacilityBookingID"]')?.value) return;
     cancelPreview();
     clearTimeout(successRefreshTimer);
-    const controls = Array.from(panel.querySelectorAll('.wyBar button, .wyBar input'));
+    const controls = Array.from(panel.querySelectorAll('.wyBar button, .wyBar input, .wyBar select'));
     const state = {editor, phase:'saving', ready:scheduleReady,
       controls:controls.map(control => [control, control.disabled]), poll:null};
     bookingSave = state;
@@ -1866,6 +1875,7 @@ html.wyQuietNative .panelEdit, html.wyQuietNative #processPanel {opacity:0!impor
       const item = Array.from(oldTable.querySelectorAll('tbody tr')).find(row =>
         row.getAttribute('data-facliltybooking') === String(r.FacilityBookingID));
       // Reuse the original list event, including its detail load and view-mode setup.
+      openedRecord = record;
       jq(root).trigger('result-item-double-click', [item ? jq(item) : jq([]), record]);
       if (!options?.quiet) document.querySelector('.edit-page-details')?.scrollIntoView?.({behavior:'smooth',block:'start'});
     } catch (e) { say('無法打開原系統記錄：' + e.message, true); }
@@ -3054,6 +3064,138 @@ if (list.some(b=>b.row._wyOutOfService)) {
     poll();
   }
 
+  function addBookingSearch(bar) {
+    const group = el('div',null,'wyUnitSearch'), input = el('input');
+    input.type = 'search';
+    input.placeholder = '單位查詢';
+    input.autocomplete = 'off';
+    input.title = '輸入單位，例如 T3-5D，按 Enter 查詢';
+    input.setAttribute('aria-label',input.title);
+    function search() {
+      const key = C.unitKey(input.value);
+      if (!key) {
+        input.setCustomValidity('請輸入單位，例如 T3-5D');
+        input.reportValidity();
+        input.setCustomValidity('');
+        return;
+      }
+      showBookingSearch('單位查詢 · ' + input.value.trim().toUpperCase(),{unit:key});
+    }
+    input.addEventListener('keydown',e => {
+      if (e.key === 'Enter' && !e.isComposing) {
+        e.preventDefault(); e.stopPropagation(); search();
+      }
+    });
+    const submit = button('🔍',search);
+    submit.setAttribute('aria-label','搜尋單位');
+    group.append(input,submit);
+    const facilities = el('select',null,'wyFacilitySearch');
+    facilities.setAttribute('aria-label','設施查詢');
+    facilities.add(new Option('設施查詢🔍',''));
+    for (const col of C.cols) {
+      facilities.add(new Option(col.labelZh + ' · ' + col.label,col.id));
+      if (col.id === 'ball') {
+        facilities.add(new Option('羽毛球場 · Badminton','badminton'));
+        facilities.add(new Option('籃球場 · Basketball','basketball'));
+      }
+    }
+    facilities.onchange = () => {
+      const facility = facilities.value;
+      if (!facility) return;
+      const name = facilities.selectedOptions[0].text;
+      facilities.value = '';
+      showBookingSearch('設施查詢 · ' + name,{facility});
+    };
+    bar.append(group,facilities);
+  }
+
+  function showBookingSearch(title,filter) {
+    if (bookingSave || busy || openingBooking) { toast('請待時間表更新完成後再查詢。'); return; }
+    hideHoverDetails();
+    const dialog = el('dialog',null,'wySearchDialog');
+    dialog.setAttribute('aria-label',title);
+    const header = el('div',null,'wyLookupTop'), dates = el('div',null,'wyLookupDates');
+    const summary = el('div',null,'wyLookupSummary'), list = el('div',null,'wyLookupList');
+    summary.setAttribute('role','status');
+    header.append(el('strong',title),button('Close',()=>dialog.close()));
+    const today = C.day(new Date().toISOString());
+    const selected = C.valid(dateInput.value) ? dateInput.value : today;
+    const from = el('input'), to = el('input');
+    let request;
+    for (const [control,label] of [[from,'由'],[to,'至']]) {
+      control.type = 'date'; control.value = selected;
+      const holder = el('label',label + ' ');
+      holder.append(control); dates.append(holder);
+      control.oninput = () => {
+        request?.abort(); list.replaceChildren(); summary.textContent = '選好日期後按搜尋';
+      };
+    }
+    dialog.onkeydown = e => {
+      if (e.key === 'Enter' && [from,to].includes(e.target)) { e.preventDefault(); run(); }
+    };
+    dates.append(button('搜尋',()=>run(true),'wyPrimary'));
+    const offset = n => new Date(Date.parse(today)+n*86400000).toISOString().slice(0,10);
+    for (const [label,a,b] of [['今天',0,0],['近7天',-6,0],['近30天',-29,0],['未來30天',0,29]]) {
+      dates.append(button(label,()=>{from.value=offset(a);to.value=offset(b);run();}));
+    }
+    dialog.append(header,dates,summary,list);
+    dialog.onclose = () => {request?.abort();dialog.remove();};
+    panel.append(dialog);
+    dialog.showModal();
+    run();
+
+    async function run(forceRefresh = false) {
+      request?.abort();
+      request = new AbortController();
+      const {signal} = request, first = from.value, last = to.value;
+      list.replaceChildren();
+      if (!C.valid(first) || !C.valid(last) || last < first) {
+        summary.textContent = '請選擇有效日期，結束日期不能早於開始日期。';
+        return;
+      }
+      summary.textContent = '正在查詢…';
+      try {
+        const who = identity();
+        let records;
+        if (!forceRefresh && first === last && first === shownDate && scheduleReady) records = data;
+        else {
+          const base = {...bookingQuery(who,first),strDateTo:C.dmy(last)};
+          const jobs = bookingJobs(base,signal,q=>invoke('GetFacliltyBookingTotalNumber',q,signal));
+          const groups = await C.mapLimit(jobs,2,job=>job(),signal);
+          signal.throwIfAborted();
+          if (JSON.stringify(identity()) !== JSON.stringify(who)) throw Error('登入身份已變更，請重新整理。');
+          records = groups.flat();
+        }
+        const results = C.lookupBookings(records,filter,first,last);
+        const paid = results.filter(r=>paymentState(r)==='PAID');
+        const cancelled = results.filter(C.cancelled).length;
+        const fees = paid.map(r=>String(r.Fee ?? '').replace(/,/g,'').trim());
+        const total = fees.every(v=>/^\d+(\.\d+)?$/.test(v))
+          ? 'HK$ ' + (fees.reduce((sum,v)=>sum+Math.round(Number(v)*100),0)/100).toFixed(2) : '資料不全';
+        summary.textContent = results.length ? '共 ' + results.length + ' 筆　已付款 ' + paid.length +
+          ' 筆（' + total + '）　已取消 ' + cancelled + ' 筆' : '這段日期沒有符合的預訂記錄。';
+        if (!results.length) return;
+        const grid = el('table'), head = grid.createTHead().insertRow(), body = grid.createTBody();
+        for (const text of ['Ref No','日期','時間','單位','設施','狀態','Fee','Remark']) head.append(el('th',text));
+        for (const r of results) {
+          const row = body.insertRow();
+          row.insertCell().append(button(r.RefNo || String(r.FacilityBookingID),()=>{
+            if (busy || openingBooking || bookingSave) return;
+            dialog.close(); openRecord(r);
+          },'wyInactiveRecord'));
+          for (const value of [C.dmy(C.day(r.Date)),r.TimeFrom+'–'+r.TimeTo,C.unit(r),
+            C.classify(r)==='ball' ? sportLabel(r) : inactiveFacilityLabel(r)]) row.append(el('td',value));
+          row.insertCell().append(el('span',paymentState(r),'wyBadge ' +
+            (C.cancelled(r) ? 'wyRed' : paymentState(r)==='PAID' ? '' : 'wyAmber')));
+          row.append(el('td',bookingFee(r)),inactiveRemark(r.Remarks));
+        }
+        list.append(grid);
+      } catch (error) {
+        if (!signal.aborted) summary.textContent = '查詢失敗，請重新搜尋。' + error.message;
+      }
+    }
+  }
+
   function addOriginalActionButtons(bar) {
     const group = el('div', null, 'wyOriginalActions');
     const bindings = [];
@@ -3172,6 +3314,7 @@ if (list.some(b=>b.row._wyOutOfService)) {
       modeButton
     );
 
+    addBookingSearch(bar);
     addOriginalActionButtons(bar);
     weatherSlot=el('div',null,'wyWeatherSlot');
     weatherSlot.setAttribute('aria-live','polite');
@@ -3529,6 +3672,30 @@ if (list.some(b=>b.row._wyOutOfService)) {
       '未提供單位';
   }
 
+  function unitKey(value) {
+    return String(value ?? '').normalize('NFKC').toUpperCase().replace(/[\s–—-]/g,'');
+  }
+
+  function lookupBookings(records,filter,from,to) {
+    const unique = new Map();
+    for (const r of records) unique.set(String(r.FacilityBookingID ?? r.RefNo),r);
+    return [...unique.values()].filter(r => {
+      const date = day(r.Date);
+      if (date < from || date > to || r._wyOutOfService) return false;
+      if (filter.unit) {
+        const address = r.BlockFloorFlat || [r.BlockName,r.FloorName,r.FlatName].filter(Boolean).join(' ');
+        return !!address && unitKey(unit({BlockFloorFlat:address,FlatName:r.FlatName})) === filter.unit;
+      }
+      const id = classify(r);
+      if (id === 'ball' && filter.facility !== 'ball') {
+        const name = [r.FacilityName,venueName(r),r.SportName,r.ActivityName].join(' ');
+        return (filter.facility==='badminton' && /badminton|羽毛球/i.test(name)) ||
+          (filter.facility==='basketball' && /basketball|籃球|篮球/i.test(name));
+      }
+      return id === filter.facility;
+    }).sort((a,b)=>day(b.Date).localeCompare(day(a.Date)) || minutes(b.TimeFrom)-minutes(a.TimeFrom));
+  }
+
   function unwrap(v) {
     for (let i = 0; i < 5; i++) {
       if (typeof v === 'string') {
@@ -3773,6 +3940,6 @@ if (list.some(b=>b.row._wyOutOfService)) {
 
   return {
     venueName, blockRuleReady, blockRows, cols, valid, day, dmy, minutes, cancelled, overdue, key,
-    classify, unit, unwrap, rows, grid, collect, mapLimit, priceColumns, priceRules, slotPrice
+    classify, unit, unitKey, lookupBookings, unwrap, rows, grid, collect, mapLimit, priceColumns, priceRules, slotPrice
   };
 })());
