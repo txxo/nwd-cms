@@ -31,3 +31,9 @@ test('range includes both endpoints, merges cancelled duplicates, excludes block
   assert.deepEqual(ids(rows,{facility:'table'}),[3,2,1]);
   assert.equal(C.lookupBookings(rows,{facility:'table'},'2026-12-14','2026-12-14')[1].Status,'CAN');
 });
+
+test('lookup defaults span 30 days each way and roll over at Hong Kong midnight',()=>{
+  const range = iso => Array.from(C.lookupRange(new Date(iso)));
+  assert.deepEqual(range('2026-12-14T15:59:59Z'),['2026-11-14','2027-01-13']);
+  assert.deepEqual(range('2026-12-14T16:00:00Z'),['2026-11-15','2027-01-14']);
+});

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         White Yard Club · 每日預訂時間表
 // @namespace    wy-daily-reservation-schedule
-// @version      1.3.96
+// @version      1.3.97
 // @description  每日設施時間表，整合 Out of Service 灰色封鎖時段及 Remark，顯示付款狀態與建立時間。
 // @match        https://apps.nwd.com.hk/CMS/Club/FacilityBooking.aspx*
 // @grant        unsafeWindow
@@ -16,7 +16,8 @@
 (function reservationMain(C) {
   'use strict';
 
-  /* 1.3.96: search booking history by unit or facility without changing the daily sheet.
+  /* 1.3.97: default both searches to 30 days either side of today in Hong Kong.
+     1.3.96: search booking history by unit or facility without changing the daily sheet.
      1.3.95: soften the current time line.
      1.3.94: show CMS resident rates in available slots, including shared courts and BBQ sessions.
      1.3.93: open existing bookings for review before editing and preserve receipt details.
@@ -3118,12 +3119,11 @@ if (list.some(b=>b.row._wyOutOfService)) {
     const summary = el('div',null,'wyLookupSummary'), list = el('div',null,'wyLookupList');
     summary.setAttribute('role','status');
     header.append(el('strong',title),button('Close',()=>dialog.close()));
-    const today = C.day(new Date().toISOString());
-    const selected = C.valid(dateInput.value) ? dateInput.value : today;
+    const [startDate,endDate] = C.lookupRange();
     const from = el('input'), to = el('input');
     let request;
     for (const [control,label] of [[from,'由'],[to,'至']]) {
-      control.type = 'date'; control.value = selected;
+      control.type = 'date'; control.value = control === from ? startDate : endDate;
       const holder = el('label',label + ' ');
       holder.append(control); dates.append(holder);
       control.oninput = () => {
@@ -3134,10 +3134,6 @@ if (list.some(b=>b.row._wyOutOfService)) {
       if (e.key === 'Enter' && [from,to].includes(e.target)) { e.preventDefault(); run(); }
     };
     dates.append(button('搜尋',()=>run(true),'wyPrimary'));
-    const offset = n => new Date(Date.parse(today)+n*86400000).toISOString().slice(0,10);
-    for (const [label,a,b] of [['今天',0,0],['近7天',-6,0],['近30天',-29,0],['未來30天',0,29]]) {
-      dates.append(button(label,()=>{from.value=offset(a);to.value=offset(b);run();}));
-    }
     dialog.append(header,dates,summary,list);
     dialog.onclose = () => {request?.abort();dialog.remove();};
     panel.append(dialog);
@@ -3672,6 +3668,11 @@ if (list.some(b=>b.row._wyOutOfService)) {
       '未提供單位';
   }
 
+  function lookupRange(now = new Date()) {
+    const today = Date.parse(day(now.toISOString()));
+    return [-30,30].map(n => new Date(today + n * 86400000).toISOString().slice(0,10));
+  }
+
   function unitKey(value) {
     return String(value ?? '').normalize('NFKC').toUpperCase().replace(/[\s–—-]/g,'');
   }
@@ -3940,6 +3941,6 @@ if (list.some(b=>b.row._wyOutOfService)) {
 
   return {
     venueName, blockRuleReady, blockRows, cols, valid, day, dmy, minutes, cancelled, overdue, key,
-    classify, unit, unitKey, lookupBookings, unwrap, rows, grid, collect, mapLimit, priceColumns, priceRules, slotPrice
+    classify, unit, unitKey, lookupRange, lookupBookings, unwrap, rows, grid, collect, mapLimit, priceColumns, priceRules, slotPrice
   };
 })());
